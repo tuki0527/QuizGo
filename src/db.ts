@@ -1,3 +1,4 @@
+import fs from 'fs';
 import path from 'path';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -20,6 +21,9 @@ export function getDb(): DatabaseSync {
       // ignore close errors
     }
   }
+  if (targetPath !== ':memory:') {
+    fs.mkdirSync(path.dirname(path.resolve(targetPath)), { recursive: true });
+  }
   dbInstance = new DatabaseSync(targetPath);
   currentDbPath = targetPath;
   dbInstance.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
@@ -29,6 +33,10 @@ export function getDb(): DatabaseSync {
 
 export function initSchema(db: DatabaseSync): void {
   db.exec(`
+    CREATE TABLE IF NOT EXISTS app_meta (
+      meta_key TEXT PRIMARY KEY,
+      meta_value TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS users (
       user_id INTEGER PRIMARY KEY AUTOINCREMENT,
       username TEXT NOT NULL UNIQUE,

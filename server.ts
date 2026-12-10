@@ -10,10 +10,116 @@ import { RoomError, RoomManager } from './src/roomManager.js';
 
 initDb();
 
+const DEFAULT_ALLOWED_ORIGINS = ['https://tuki0527.github.io'];
+
+function normalizeOrigin(raw: string | undefined | null): string | null {
+  if (!raw) return null;
+  try {
+    const u = new URL(raw.trim());
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    return u.origin;
+  } catch {
+    return null;
+  }
+}
+
+function getConfiguredAllowedOrigins(): Set<string> {
+  const set = new Set<string>(DEFAULT_ALLOWED_ORIGINS);
+  const extra = [
+    process.env.ALLOWED_ORIGINS || '',
+    process.env.PUBLIC_URL || '',
+    process.env.RENDER_EXTERNAL_URL || '',
+  ].join(',');
+  for (const item of extra.split(',')) {
+    const norm = normalizeOrigin(item);
+    if (norm) set.add(norm);
+  }
+  return set;
+}
+
+function isAllowedOrigin(
+  originHeader: string | undefined,
+  headers: http.IncomingHttpHeaders,
+): boolean {
+  const normOrigin = normalizeOrigin(originHeader);
+  if (!normOrigin) return false;
+  const parsed = new URL(normOrigin);
+  if (
+    (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+    (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+  ) {
+    return true;
+  }
+  if (getConfiguredAllowedOrigins().has(normOrigin)) {
+    return true;
+  }
+  const fwdHost = String(headers['x-forwarded-host'] || headers.host || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  if (fwdHost && parsed.host.toLowerCase() === fwdHost) {
+    return true;
+  }
+  return false;
+}
+
 const app = express();
+app.set('trust proxy', 1);
 const httpServer = http.createServer(app);
 const io = new SocketIOServer(httpServer, {
-  cors: { origin: '*' },
+  cors: (req, callback) => {
+    const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+    const norm = normalizeOrigin(originHeader);
+    if (!originHeader) {
+      callback(null, { origin: false });
+      return;
+    }
+    if (norm && isAllowedOrigin(norm, req.headers)) {
+      callback(null, {
+        origin: norm,
+        methods: ['GET', 'POST'],
+        allowedHeaders: ['Content-Type', 'Authorization'],
+      });
+      return;
+    }
+    callback(null, { origin: false });
+  },
+  allowRequest: (req, callback) => {
+    const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+    if (!originHeader || isAllowedOrigin(originHeader, req.headers)) {
+      callback(null, true);
+      return;
+    }
+    callback('來源網域未授權', false);
+  },
+});
+
+app.use((_req: Request, res: Response, next: NextFunction) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  next();
+});
+
+app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+  const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+  const norm = normalizeOrigin(originHeader);
+  if (originHeader) {
+    if (norm && isAllowedOrigin(norm, req.headers)) {
+      res.setHeader('Access-Control-Allow-Origin', norm);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+      res.setHeader('Access-Control-Max-Age', '86400');
+    } else if (req.method === 'OPTIONS') {
+      res.status(403).json({ ok: false, error: '來源網域未授權' });
+      return;
+    }
+  }
+  if (req.method === 'OPTIONS') {
+    res.status(204).end();
+    return;
+  }
+  next();
 });
 
 app.use(express.json());
@@ -55,9 +161,36 @@ function currentUserFromHeader(req: Request): AuthUser | null {
   return null;
 }
 
-app.get('/', (_req: Request, res: Response) => {
+function resolveAuthorizedPlayerId(req: Request, rawBodyPlayerId: unknown): string {
+  const authHeader = req.headers.authorization || '';
+  const bodyPid = String(rawBodyPlayerId || '').trim();
+  if (authHeader.startsWith('Bearer ')) {
+    const authUser = verifyToken(authHeader.slice(7).trim());
+    if (!authUser) {
+      throw new AuthError('登入已過期或權杖無效，請重新登入', 401);
+    }
+    if (bodyPid && bodyPid !== authUser.player_id) {
+      throw new AuthError('玩家識別碼與登入帳號不符', 403);
+    }
+    return authUser.player_id;
+  }
+  return bodyPid;
+}
+
+const INDEX_HTML_PATH = path.join(process.cwd(), 'templates', 'index.html');
+const serveGameEntry = (_req: Request, res: Response) => {
   ensureBackgroundLoop();
-  res.sendFile(path.join(process.cwd(), 'templates', 'index.html'));
+  res.sendFile(INDEX_HTML_PATH);
+};
+
+app.get(['/', '/index.html', '/templates/index.html', '/QuizGo', '/QuizGo/'], serveGameEntry);
+
+app.get('/health', (_req: Request, res: Response) => {
+  res.json({
+    ok: true,
+    db: 'sqlite',
+    uptime_sec: Math.round(process.uptime()),
+  });
 });
 
 app.post('/api/auth/register', async (req: Request, res: Response, next: NextFunction) => {
@@ -394,7 +527,7 @@ app.get('/api/rooms/:roomCode', (req: Request, res: Response, next: NextFunction
 app.post('/api/rooms/:roomCode/character', (req: Request, res: Response, next: NextFunction) => {
   try {
     const data = req.body || {};
-    const playerId = String(data.player_id || '').trim();
+    const playerId = resolveAuthorizedPlayerId(req, data.player_id);
     if (data.char_id === undefined || data.char_id === null) {
       res.status(400).json({ ok: false, error: '缺少角色編號' });
       return;
@@ -415,7 +548,7 @@ app.post('/api/rooms/:roomCode/character', (req: Request, res: Response, next: N
 app.post('/api/rooms/:roomCode/ready', (req: Request, res: Response, next: NextFunction) => {
   try {
     const data = req.body || {};
-    const playerId = String(data.player_id || '').trim();
+    const playerId = resolveAuthorizedPlayerId(req, data.player_id);
     const isReady = Boolean(data.is_ready ?? true);
     const room = roomManager.setReady(String(req.params.roomCode || ''), playerId, isReady);
     io.to(room.room_code).emit('room_state', room);
@@ -428,7 +561,7 @@ app.post('/api/rooms/:roomCode/ready', (req: Request, res: Response, next: NextF
 app.post('/api/rooms/:roomCode/city', (req: Request, res: Response, next: NextFunction) => {
   try {
     const data = req.body || {};
-    const playerId = String(data.player_id || '').trim();
+    const playerId = resolveAuthorizedPlayerId(req, data.player_id);
     if (data.city_id === undefined || data.city_id === null) {
       res.status(400).json({ ok: false, error: '缺少城市編號' });
       return;
@@ -445,7 +578,7 @@ app.post('/api/rooms/:roomCode/city', (req: Request, res: Response, next: NextFu
 app.post('/api/rooms/:roomCode/touch_invite', (req: Request, res: Response, next: NextFunction) => {
   try {
     const data = req.body || {};
-    const playerId = String(data.player_id || '').trim();
+    const playerId = resolveAuthorizedPlayerId(req, data.player_id);
     const room = roomManager.touchInvite(String(req.params.roomCode || ''), playerId);
     io.to(room.room_code).emit('room_state', room);
     res.json({ ok: true, room });
@@ -457,7 +590,7 @@ app.post('/api/rooms/:roomCode/touch_invite', (req: Request, res: Response, next
 app.post('/api/rooms/:roomCode/leave', (req: Request, res: Response, next: NextFunction) => {
   try {
     const data = req.body || {};
-    const playerId = String(data.player_id || '').trim();
+    const playerId = resolveAuthorizedPlayerId(req, data.player_id);
     const { room, notice } = roomManager.leaveRoom(String(req.params.roomCode || ''), playerId);
     if (room) {
       if (room.room_status === 'closed') {
@@ -485,7 +618,7 @@ app.post('/api/rooms/:roomCode/leave', (req: Request, res: Response, next: NextF
 app.post('/api/rooms/:roomCode/start', (req: Request, res: Response, next: NextFunction) => {
   try {
     const data = req.body || {};
-    const playerId = String(data.player_id || '').trim();
+    const playerId = resolveAuthorizedPlayerId(req, data.player_id);
     const { room, gameState } = roomManager.startGame(
       String(req.params.roomCode || ''),
       playerId,
@@ -511,7 +644,7 @@ app.get('/api/games/:roomCode', (req: Request, res: Response, next: NextFunction
 app.post('/api/games/:roomCode/roll', (req: Request, res: Response, next: NextFunction) => {
   try {
     const data = req.body || {};
-    const playerId = String(data.player_id || '').trim();
+    const playerId = resolveAuthorizedPlayerId(req, data.player_id);
     const fixedSteps = data.fixed_steps;
     const game = gameEngine.rollDice(String(req.params.roomCode || ''), playerId, fixedSteps);
     io.to(game.room_code).emit('game_state', game);
@@ -524,7 +657,7 @@ app.post('/api/games/:roomCode/roll', (req: Request, res: Response, next: NextFu
 app.post('/api/games/:roomCode/skill', (req: Request, res: Response, next: NextFunction) => {
   try {
     const data = req.body || {};
-    const playerId = String(data.player_id || '').trim();
+    const playerId = resolveAuthorizedPlayerId(req, data.player_id);
     const game = gameEngine.useSkill(String(req.params.roomCode || ''), playerId);
     io.to(game.room_code).emit('game_state', game);
     res.json({ ok: true, game });
@@ -536,7 +669,7 @@ app.post('/api/games/:roomCode/skill', (req: Request, res: Response, next: NextF
 app.post('/api/games/:roomCode/toll', (req: Request, res: Response, next: NextFunction) => {
   try {
     const data = req.body || {};
-    const playerId = String(data.player_id || '').trim();
+    const playerId = resolveAuthorizedPlayerId(req, data.player_id);
     const game = gameEngine.resolveTollPay(String(req.params.roomCode || ''), playerId);
     io.to(game.room_code).emit('game_state', game);
     res.json({ ok: true, game });
@@ -548,7 +681,7 @@ app.post('/api/games/:roomCode/toll', (req: Request, res: Response, next: NextFu
 app.post('/api/games/:roomCode/displacement', (req: Request, res: Response, next: NextFunction) => {
   try {
     const data = req.body || {};
-    const playerId = String(data.player_id || '').trim();
+    const playerId = resolveAuthorizedPlayerId(req, data.player_id);
     const game = gameEngine.resolveDisplacementAccept(String(req.params.roomCode || ''), playerId);
     io.to(game.room_code).emit('game_state', game);
     res.json({ ok: true, game });
@@ -560,7 +693,7 @@ app.post('/api/games/:roomCode/displacement', (req: Request, res: Response, next
 app.post('/api/games/:roomCode/answer', (req: Request, res: Response, next: NextFunction) => {
   try {
     const data = req.body || {};
-    const playerId = String(data.player_id || '').trim();
+    const playerId = resolveAuthorizedPlayerId(req, data.player_id);
     const answerIndex = data.answer_index;
     const game = gameEngine.submitAnswer(String(req.params.roomCode || ''), playerId, answerIndex);
     io.to(game.room_code).emit('game_state', game);
@@ -573,7 +706,7 @@ app.post('/api/games/:roomCode/answer', (req: Request, res: Response, next: Next
 app.post('/api/games/:roomCode/buy', (req: Request, res: Response, next: NextFunction) => {
   try {
     const data = req.body || {};
-    const playerId = String(data.player_id || '').trim();
+    const playerId = resolveAuthorizedPlayerId(req, data.player_id);
     const confirm = Boolean(data.confirm ?? true);
     const game = gameEngine.confirmProperty(String(req.params.roomCode || ''), playerId, confirm);
     io.to(game.room_code).emit('game_state', game);
@@ -586,7 +719,7 @@ app.post('/api/games/:roomCode/buy', (req: Request, res: Response, next: NextFun
 app.post('/api/games/:roomCode/event_choice', (req: Request, res: Response, next: NextFunction) => {
   try {
     const data = req.body || {};
-    const playerId = String(data.player_id || '').trim();
+    const playerId = resolveAuthorizedPlayerId(req, data.player_id);
     const choiceIndex = Number(data.choice_index ?? 0);
     const game = gameEngine.chooseEvent(String(req.params.roomCode || ''), playerId, choiceIndex);
     io.to(game.room_code).emit('game_state', game);
@@ -599,7 +732,7 @@ app.post('/api/games/:roomCode/event_choice', (req: Request, res: Response, next
 app.post('/api/games/:roomCode/duel_answer', (req: Request, res: Response, next: NextFunction) => {
   try {
     const data = req.body || {};
-    const playerId = String(data.player_id || '').trim();
+    const playerId = resolveAuthorizedPlayerId(req, data.player_id);
     const answerIndex = data.answer_index;
     const game = gameEngine.submitDuelAnswer(
       String(req.params.roomCode || ''),
@@ -616,7 +749,7 @@ app.post('/api/games/:roomCode/duel_answer', (req: Request, res: Response, next:
 app.post('/api/games/:roomCode/merchant', (req: Request, res: Response, next: NextFunction) => {
   try {
     const data = req.body || {};
-    const playerId = String(data.player_id || '').trim();
+    const playerId = resolveAuthorizedPlayerId(req, data.player_id);
     const confirm = Boolean(data.confirm ?? false);
     const game = gameEngine.resolveMerchant(String(req.params.roomCode || ''), playerId, confirm);
     io.to(game.room_code).emit('game_state', game);
@@ -629,7 +762,7 @@ app.post('/api/games/:roomCode/merchant', (req: Request, res: Response, next: Ne
 app.post('/api/games/:roomCode/card', (req: Request, res: Response, next: NextFunction) => {
   try {
     const data = req.body || {};
-    const playerId = String(data.player_id || '').trim();
+    const playerId = resolveAuthorizedPlayerId(req, data.player_id);
     const targetPlayerId = String(data.target_player_id || '').trim() || null;
     const game = gameEngine.useCard(String(req.params.roomCode || ''), playerId, targetPlayerId);
     io.to(game.room_code).emit('game_state', game);
@@ -642,7 +775,7 @@ app.post('/api/games/:roomCode/card', (req: Request, res: Response, next: NextFu
 app.post('/api/games/:roomCode/rematch', (req: Request, res: Response, next: NextFunction) => {
   try {
     const data = req.body || {};
-    const playerId = String(data.player_id || '').trim();
+    const playerId = resolveAuthorizedPlayerId(req, data.player_id);
     const roomCode = String(req.params.roomCode || '');
     const result = gameEngine.rematch(roomCode, playerId);
     const room = roomManager.getRoomState(roomCode);
@@ -652,6 +785,10 @@ app.post('/api/games/:roomCode/rematch', (req: Request, res: Response, next: Nex
   } catch (err) {
     next(err);
   }
+});
+
+app.use('/api', (_req: Request, res: Response) => {
+  res.status(404).json({ ok: false, error: '找不到指定的 API 端點' });
 });
 
 app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {

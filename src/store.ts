@@ -100,8 +100,6 @@ export interface GameConfig {
   }>;
 }
 
-export const SECRET_KEY = process.env.QUIZGO_SECRET_KEY || 'quizgo-city-quest-dev-secret';
-
 export function loadGameConfig(): GameConfig {
   const cfgPath = path.join(process.cwd(), 'game_config.json');
   return JSON.parse(fs.readFileSync(cfgPath, 'utf-8')) as GameConfig;

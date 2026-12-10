@@ -34,17 +34,21 @@
 
 ---
 
-## 二、本次補完與新增功能驗證紀錄
+## 二、本次補完與新增功能驗證紀錄（區分預覽環境 vs 公開網址）
 
-- [x] **[建置]** `npm run build` 與 `npm run lint`（`tsc --noEmit`）全數通過（0 錯誤）
+### A. AI Studio 預覽／本機實測結果（AI Studio 預覽通過）
+- [x] **[建置]** `npm run build`（輸出 `dist/server.js`）與 `npm run lint`（`tsc --noEmit`）全數通過（0 錯誤）
 - [x] **[API/單元]** P0 棋盤資料一致性與經濟規則驗證（4 城 × 20 格、前後端一致）
 - [x] **[API/Engine]** P0 回合權限與防重複操作驗證（`400` / `403` / `409`）
 - [x] **[API/Socket]** P0 2 人場完整 8 輪對局端對端實測（含結算與 `rematch`）
 - [x] **[API/Socket]** P0 4 人場完整 8 輪對局端對端實測（含 5 人滿房拒絕與結算）
-- [x] **[SQLite/重啟]** 預覽環境獨立測試資料庫（`/tmp/quizgo_verify.db`）持久化與中斷強殺重啟恢復實測（`game_results=6`, `answer_records=43`）
+- [x] **[SQLite/重啟]** 預覽環境獨立巢狀資料庫路徑（`/tmp/quizgo_persist_test/nested/quizgo_verify.db`）自動建目錄、持久化、中斷重啟後重新登入與殘局恢復實測（`game_results=6`, `answer_records=50`）
 - [x] **[Socket.IO]** 雙獨立連線同後端即時同步、斷線房主自動轉交與重連狀態恢復實測
 - [x] **[資料/API]** P1 題庫擴充（100 題不重複）＋難度（easy/medium/hard）＋繁中解析防洩漏驗證
 - [x] **[API/SQLite]** P2 個人歷史對局（`/api/me/history`）與個人答題統計（`/api/me/stats`）重啟後查詢實測
 - [x] **[新功能｜API/Socket]** 四座城市特色事件敘述（13 事件 × 各 3 種繁中在地故事文案）：已驗證雙連線玩家收到完全相同事件敘述且不影響原有獎勵、機率與數值
+- [x] **[Batch 6｜CORS 與統一服務]** 本機預覽埠 `http://127.0.0.1:3000/health` 回傳 `200 OK`；`OPTIONS`/`POST /api/auth/register` 攜帶 `Origin: https://tuki0527.github.io` 放行並回傳正確 `Access-Control-Allow-Origin`，惡意來源 `https://evil.example` 回傳 `403` 阻擋；`templates/index.html` 已確認不於 `sessionStorage`/`localStorage` 儲存 Bearer Token 且具備靜態頁引導。
+
+### B. 公開網址實測結果（待部署／待人工驗收）
+- [ ] **[公開網址實測通過｜待部署]** 公開共用網址 `https://ais-pre-kilwtqrb2i5vrhgayrxuwq-71557860636.asia-northeast1.run.app/health` 目前實測回傳 `HTTP/2 404`（尚未部署），開發網址 `ais-dev-...` 回傳 `302` 登入閘道；待使用者將 `tuki0527/QuizGo` 部署為公開單一服務後，再實測公開網址註冊 JSON、SQLite 重啟保留及雙帳號建房加入互見。
 - [ ] **[待人工驗收]** 實際雙瀏覽器視窗互動與 Three.js 3D 畫面視覺操作驗收（容器無瀏覽器二進位檔）
-- [ ] **[待人工驗收]** 正式部署環境 SQLite 持久化驗收

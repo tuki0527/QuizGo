@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: quizgo
+    runtime: node
+    plan: starter
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    disk:
+      name: quizgo-sqlite-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: "3000"
+      - key: QUIZGO_SQLITE_PATH
+        value: /var/data/quizgo.db
+      - key: ALLOWED_ORIGINS
+        value: https://tuki0527.github.io
+      - key: QUIZGO_SECRET_KEY
+        generateValue: true

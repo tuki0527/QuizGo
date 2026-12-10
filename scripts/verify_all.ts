@@ -9,7 +9,7 @@ import { GameEngine, GameError, GameState } from '../src/gameEngine.js';
 import { RoomManager, RoomError } from '../src/roomManager.js';
 import { loadGameConfig } from '../src/store.js';
 
-const TEST_DB_PATH = process.env.QUIZGO_SQLITE_PATH || '/tmp/quizgo_verify.db';
+const TEST_DB_PATH = process.env.QUIZGO_SQLITE_PATH || '/tmp/quizgo_persist_test/nested/quizgo_verify.db';
 const TEST_PORT = Number(process.env.TEST_PORT || 3101);
 const BASE_URL = `http://127.0.0.1:${TEST_PORT}`;
 
@@ -264,6 +264,8 @@ async function runTests() {
   }
   assert.ok(html.includes('免稅護盾卡') && html.includes('知識加倍卡') && html.includes('地產搶奪卡'));
   assert.ok(!html.includes('joinSocketRoom('), '不應再殘留 joinSocketRoom 錯誤呼叫');
+  assert.ok(!html.includes('quizgo_token'), 'Bearer Token 不應寫入 sessionStorage/localStorage');
+  assert.ok(html.includes('normalizeHttpOrigin') && html.includes('IS_STATIC_GITHUB_PAGES'));
 
   console.log('2) 驗證 P1 #12/#13 題庫 100 題、難度、解析與不重複性...');
   const seenPrompts = new Set<string>();
@@ -575,11 +577,40 @@ async function runTests() {
     serverProc = spawnTestServer(TEST_DB_PATH, TEST_PORT);
     await waitForServer();
 
-    // Verify / returns 200 HTML
+    // Verify / & unified entry routes + /health + /api 404 JSON + strict CORS
     const homeRes = await fetch(`${BASE_URL}/`);
     assert.equal(homeRes.status, 200);
     const homeText = await homeRes.text();
     assert.ok(homeText.includes('QuizGo'));
+
+    const tplEntry = await fetch(`${BASE_URL}/templates/index.html`);
+    assert.equal(tplEntry.status, 200);
+    const ghEntry = await fetch(`${BASE_URL}/QuizGo/`);
+    assert.equal(ghEntry.status, 200);
+
+    const healthRes = await apiJson('/health');
+    assert.equal(healthRes.status, 200);
+    assert.equal(healthRes.data.ok, true);
+    assert.equal(healthRes.data.db, 'sqlite');
+
+    const api404 = await apiJson('/api/non_existent_endpoint');
+    assert.equal(api404.status, 404);
+    assert.equal(api404.data.ok, false);
+
+    // CORS allowlist for https://tuki0527.github.io vs disallowed origin
+    const corsOkOpt = await fetch(`${BASE_URL}/api/auth/register`, {
+      method: 'OPTIONS',
+      headers: { Origin: 'https://tuki0527.github.io' },
+    });
+    assert.equal(corsOkOpt.status, 204);
+    assert.equal(corsOkOpt.headers.get('access-control-allow-origin'), 'https://tuki0527.github.io');
+
+    const corsBadOpt = await fetch(`${BASE_URL}/api/auth/register`, {
+      method: 'OPTIONS',
+      headers: { Origin: 'https://evil.example' },
+    });
+    assert.equal(corsBadOpt.status, 403);
+    assert.equal(corsBadOpt.headers.get('access-control-allow-origin'), null);
 
     // Verify /api/config & /api/questions/meta (no answer leak)
     const cfgRes = await apiJson('/api/config');
@@ -590,21 +621,32 @@ async function runTests() {
     assert.equal(metaRes.status, 200);
     assert.ok(!JSON.stringify(metaRes.data).includes('explanation'));
 
-    // Register 4 distinct users
+    // Register 4 distinct users (first one with Origin: https://tuki0527.github.io)
     const users: Array<{ username: string; player_id: string; nickname: string; token: string }> = [];
     for (let i = 1; i <= 4; i++) {
       const uname = `tester_${i}_${Date.now().toString().slice(-4)}`;
-      const reg = await apiJson('/api/auth/register', 'POST', {
-        username: uname,
-        password: 'pass1234',
-        nickname: `旅人${i}號`,
+      const regFetch = await fetch(`${BASE_URL}/api/auth/register`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(i === 1 ? { Origin: 'https://tuki0527.github.io' } : {}),
+        },
+        body: JSON.stringify({
+          username: uname,
+          password: 'pass1234',
+          nickname: `旅人${i}號`,
+        }),
       });
-      assert.equal(reg.status, 201);
+      assert.equal(regFetch.status, 201);
+      if (i === 1) {
+        assert.equal(regFetch.headers.get('access-control-allow-origin'), 'https://tuki0527.github.io');
+      }
+      const regData = (await regFetch.json()) as Record<string, any>;
       users.push({
         username: uname,
-        player_id: reg.data.user.player_id,
-        nickname: reg.data.user.nickname,
-        token: reg.data.token,
+        player_id: regData.user.player_id,
+        nickname: regData.user.nickname,
+        token: regData.token,
       });
     }
     // Duplicate user & wrong password rejection
@@ -721,11 +763,18 @@ async function runTests() {
     serverProc = spawnTestServer(TEST_DB_PATH, TEST_PORT);
     await waitForServer();
 
-    // Verify /api/auth/me restores exact game state after server restart
+    // Verify /api/auth/me restores exact game state after server restart AND fresh browser login works
     const meAfterRestart = await apiJson('/api/auth/me', 'GET', undefined, users[0].token);
     assert.equal(meAfterRestart.status, 200);
     assert.equal(meAfterRestart.data.active_room_code, code2);
     assert.equal(meAfterRestart.data.active_game.round, game2.round);
+
+    const freshLogin = await apiJson('/api/auth/login', 'POST', {
+      username: users[1].username,
+      password: 'pass1234',
+    });
+    assert.equal(freshLogin.status, 200);
+    assert.equal(freshLogin.data.user.player_id, users[1].player_id);
 
     // Reconnect Socket.IO clients cleanly
     const sock1Re = new SimpleSocketIOClient();

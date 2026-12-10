@@ -8,21 +8,24 @@
 - `TASKS.md`：對應「未完成項目」PDF 全部 16 項之逐項進度（依 P0 → P1 → P2 推進）。
 - `DECISIONS.md`：對應「規格待確認」PDF 全部 9 項之決策紀錄與待團隊拍板事項（含「正式環境 MySQL 測試」調整為「正式環境 SQLite 持久化驗收」對照）。
 - `TEST_REPORT.md`：對應「已完成項目」PDF 20 個模組與補完功能之全功能回歸測試報告（區分「已有程式」與「實測通過」，以及「建置 / API+Socket / 瀏覽器實測」）。
-- `<日期>_<操作者>_<任務>.md`：各批次開發紀錄（Batch 1 ～ Batch 5）。
+- `<日期>_<操作者>_<任務>.md`：各批次開發紀錄（Batch 1 ～ Batch 6）。
 
-## 目前系統運行架構（已完成 Batch 1–5 盤點與實作）
+## 目前系統運行架構（已完成 Batch 1–6 盤點、修正與部署整理）
 
-- **運行環境**：Node.js v22 + TypeScript（`tsx server.ts`），監聽 `0.0.0.0:3000`。
-- **資料庫持久化**：`src/db.ts` 採用 Node.js 內建 `node:sqlite`（`DatabaseSync`，啟用 WAL 模式），支援透過環境變數 `QUIZGO_SQLITE_PATH` 指定獨立資料庫路徑（預設專案根目錄 `quizgo.db`）。
-  - 資料表：`users`、`game_rooms`、`room_players`、`games`、`game_events`、`game_results`、`answer_records`。
-- **後端入口**：`server.ts`（Express + Socket.IO）。
+- **官方儲存庫**：`tuki0527/QuizGo`
+- **運行環境**：Node.js v22 + TypeScript（開發 `npm run dev`；正式建置 `npm run build` 後執行 `npm start` 啟動 `dist/server.js`），監聽 `0.0.0.0:3000`。
+- **資料庫持久化**：`src/db.ts` 採用 Node.js 內建 `node:sqlite`（`DatabaseSync`，啟用 WAL 模式），支援透過環境變數 `QUIZGO_SQLITE_PATH` 指定獨立或持久磁碟掛載路徑（預設專案根目錄 `quizgo.db`，並自動建立上層資料夾）。
+  - 資料表：`app_meta`、`users`、`game_rooms`、`room_players`、`games`、`game_events`、`game_results`、`answer_records`。
+- **後端入口**：`server.ts`（Express + Socket.IO，含 `https://tuki0527.github.io` 與 `ALLOWED_ORIGINS` 嚴格 Origin 白名單 CORS、`/health` 健康檢查、統一網頁路由）。
 - **核心模組**：
-  - `src/auth.ts`：SQLite 帳號註冊、登入、密碼雜湊（`bcryptjs`）與 HMAC-SHA256 Token 驗證。
+  - `src/auth.ts`：SQLite 帳號註冊、登入、密碼雜湊（`bcryptjs`）與 HMAC-SHA256 Token 驗證（金鑰取自 `QUIZGO_SECRET_KEY` 或 SQLite `app_meta` 隨機金鑰）。
   - `src/roomManager.ts`：SQLite 房間建立、加入、選角互斥、準備鎖城、房主選城／轉交、房間逾時警告與解散回收。
   - `src/gameEngine.ts`：伺服器端權威對局引擎（回合、擲骰、問答、購地升級、過路費與半價變賣、8 角色技能、四城市特色事件敘述同步、搶答對決、神秘旅商、特殊卡、結算、再來一局、重啟殘局恢復）。
   - `src/gameData.ts` & `game_config.json`：單一來源 20 格四城市地圖、100 題（每城 25 題）含難度與解析題庫、四城市 13 個事件 × 各 3 種繁中在地敘述。
   - `src/store.ts`：`game_config.json` 載入與型別定義。
-- **前端頁面**：`templates/index.html`（Three.js 3D 棋盤 + Socket.IO 客戶端 + 個人戰績中心統計／歷史查詢視窗 + 單人練習／多人連線 UI）。
+- **前端頁面與部署工具**：
+  - `templates/index.html`（Three.js 3D 棋盤 + 動態 `API_BASE` 支援同源或 `?api=`／手動指定後端 + GitHub Pages 靜態入口引導 + 記憶體 Token 管理）。
+  - `start_sqlite.bat`（Windows 本機開發一鍵啟動）、`render.yaml`、`Dockerfile`、`.env.example`。
 - **舊 Python 路徑對應備註**：
   - `app.py` → `server.ts`
   - `db.py` + `schema.sql` → `src/db.ts`（SQLite）
@@ -33,13 +36,14 @@
 
 ## 接手與驗證指令
 
-- 型別與建置檢查：`npm run lint`（`tsc --noEmit`）、`npm run build`
-- 開發伺服器啟動：`npm run dev`（Port 3000）
+- 型別與建置檢查：`npm run lint`（`tsc --noEmit`）、`npm run build`（輸出至 `dist/`）
+- 開發伺服器啟動：`npm run dev`（Port 3000，Windows 可雙擊 `start_sqlite.bat`）
+- 正式單一服務啟動：`npm run build && npm start`
 - 全功能自動化回歸測試（使用獨立測試資料庫，不汙染正式 `quizgo.db`）：
   ```bash
-  QUIZGO_SQLITE_PATH=/tmp/quizgo_verify.db TEST_PORT=3101 npx tsx scripts/verify_all.ts
+  QUIZGO_SQLITE_PATH=/tmp/quizgo_persist_test/nested/quizgo_verify.db TEST_PORT=3101 npx tsx scripts/verify_all.ts
   ```
 
 ## 待團隊人工確認／驗收交接事項
 1. `DECISIONS.md` 第二節所列 5 項「團隊決定」規格（對決獎勵與平手、連勝與資金獎勵、同分並列名次、15 分鐘軟上限、斷線政策）。
-2. 正式部署環境 SQLite 持久化驗收，以及實際雙瀏覽器（Chrome/Edge/Safari）視覺操作驗收（本容器無安裝無頭瀏覽器）。
+2. 公開環境部署與「公開網址實測通過」驗收（目前 `ais-pre` 公開端點為 404 待部署；待部署完成並驗證雙瀏覽器／跨裝置帳號與房間互見）。

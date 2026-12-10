@@ -1,7 +1,35 @@
 import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import { getDb } from './db.js';
-import { SECRET_KEY, UserRecord } from './store.js';
+import { UserRecord } from './store.js';
+
+let cachedSigningKey: string | null = null;
+
+function getSigningKey(): string {
+  const envKey = (process.env.QUIZGO_SECRET_KEY || '').trim();
+  if (envKey) return envKey;
+  if (cachedSigningKey) return cachedSigningKey;
+
+  const db = getDb();
+  const existing = db
+    .prepare('SELECT meta_value FROM app_meta WHERE meta_key = ?')
+    .get('auth_signing_secret') as { meta_value: string } | undefined;
+  if (existing && existing.meta_value) {
+    cachedSigningKey = existing.meta_value;
+    return cachedSigningKey;
+  }
+
+  const generated = crypto.randomBytes(32).toString('hex');
+  db.prepare('INSERT OR IGNORE INTO app_meta (meta_key, meta_value) VALUES (?, ?)').run(
+    'auth_signing_secret',
+    generated,
+  );
+  const row = db
+    .prepare('SELECT meta_value FROM app_meta WHERE meta_key = ?')
+    .get('auth_signing_secret') as { meta_value: string } | undefined;
+  cachedSigningKey = row?.meta_value || generated;
+  return cachedSigningKey;
+}
 
 export class AuthError extends Error {
   statusCode: number;
@@ -28,7 +56,7 @@ interface TokenPayload {
 
 function signPayload(payloadB64: string): string {
   return crypto
-    .createHmac('sha256', `${SECRET_KEY}:quizgo-auth-v1`)
+    .createHmac('sha256', `${getSigningKey()}:quizgo-auth-v1`)
     .update(payloadB64)
     .digest('base64url');
 }

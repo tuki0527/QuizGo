@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.env
+quizgo.db
+quizgo.db-wal
+quizgo.db-shm
+__pycache__/
+*.pyc
+.DS_Store

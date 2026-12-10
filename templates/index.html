@@ -3870,12 +3870,58 @@
       return '<span class="tag-pill tag-cho" style="margin:0 0 0 6px">🟡 中等</span>';
     }
 
+    const DEFAULT_PUBLIC_API_BASE = '';
+    const IS_STATIC_GITHUB_PAGES = /(?:^|\.)github\.io$/i.test(location.hostname);
+
+    function normalizeHttpOrigin(raw) {
+      if (!raw) return '';
+      try {
+        const u = new URL(String(raw).trim());
+        if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+        return u.origin;
+      } catch (_) {
+        return '';
+      }
+    }
+
+    function resolveInitialApiBase() {
+      try {
+        const qs = new URLSearchParams(location.search);
+        const paramUrl = normalizeHttpOrigin(qs.get('api') || qs.get('server'));
+        if (paramUrl) {
+          try { localStorage.setItem('quizgo_api_base', paramUrl); } catch (_) { }
+          return paramUrl;
+        }
+      } catch (_) { }
+      const winCfg = normalizeHttpOrigin(window.QUIZGO_API_BASE);
+      if (winCfg) return winCfg;
+      const defCfg = normalizeHttpOrigin(DEFAULT_PUBLIC_API_BASE);
+      if (defCfg) return defCfg;
+      if (IS_STATIC_GITHUB_PAGES || location.protocol === 'file:') {
+        try {
+          return normalizeHttpOrigin(localStorage.getItem('quizgo_api_base'));
+        } catch (_) {
+          return '';
+        }
+      }
+      return normalizeHttpOrigin(location.origin);
+    }
+
+    let API_BASE = resolveInitialApiBase();
+    function hasLiveBackend() {
+      return Boolean(API_BASE);
+    }
+    function apiUrl(path) {
+      const cleanPath = String(path || '').startsWith('/') ? String(path) : '/' + String(path || '');
+      return API_BASE ? (API_BASE + cleanPath) : cleanPath;
+    }
+
     async function syncServerConfig() {
-      if (location.protocol === 'file:') return;
+      if (!hasLiveBackend()) return;
       try {
         const [cfgRes, metaRes] = await Promise.all([
-          fetch('/api/config'),
-          fetch('/api/questions/meta')
+          fetch(apiUrl('/api/config')),
+          fetch(apiUrl('/api/questions/meta'))
         ]);
         if (cfgRes.ok) {
           const cfg = await cfgRes.json();
@@ -5348,9 +5394,9 @@
             else if (j === idx) b.classList.add('no');
           });
           let explanation = '';
-          if (location.protocol !== 'file:') {
+          if (hasLiveBackend()) {
             try {
-              const exRes = await fetch('/api/questions/explanation', {
+              const exRes = await fetch(apiUrl('/api/questions/explanation'), {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ city_id: cityIdx, prompt: q[0] })
@@ -6176,7 +6222,6 @@
     let authToken = '';
     let authUser = null;
     let authMode = 'login'; // 'login' | 'register'
-    try { authToken = sessionStorage.getItem('quizgo_token') || ''; } catch (e) { }
 
     function getMyPlayerId() {
       if (authUser && authUser.player_id) return authUser.player_id;
@@ -6206,18 +6251,16 @@
       authToken = token || '';
       myPlayerId = user ? user.player_id : getMyPlayerId();
       if (user && user.nickname) myName = user.nickname;
-      try {
-        if (token) sessionStorage.setItem('quizgo_token', token);
-        else sessionStorage.removeItem('quizgo_token');
-      } catch (e) { }
     }
 
     async function restoreAuthSession() {
-      if (!authToken || location.protocol === 'file:') return;
+      if (!authToken || !hasLiveBackend()) return false;
       try {
-        const res = await fetch('/api/auth/me', { headers: { 'Authorization': 'Bearer ' + authToken } });
-        const data = await res.json();
-        if (res.ok && data.ok && data.user) {
+        const res = await fetch(apiUrl('/api/auth/me'), { headers: { 'Authorization': 'Bearer ' + authToken } });
+        const rawText = await res.text();
+        let data = null;
+        try { data = rawText ? JSON.parse(rawText) : null; } catch (_) { data = null; }
+        if (res.ok && data && data.ok && data.user) {
           setAuthSession(data.user, authToken);
           if (data.active_room_code && data.active_game && !started) {
             roomCode = data.active_room_code;
@@ -6228,15 +6271,18 @@
             joinSocketChannel(roomCode);
             enterMultiplayerMatch(data.active_game);
             addLog('🔄 已自動恢復進行中的多人對局連線！');
-            return;
+            return true;
           }
           if (flowStage === 'intro') renderIntroAuth();
+          return false;
         } else {
           setAuthSession(null, '');
           if (flowStage === 'intro') renderIntroAuth();
+          return false;
         }
       } catch (e) {
         if (flowStage === 'intro') renderIntroAuth();
+        return false;
       }
     }
 
@@ -6251,8 +6297,8 @@
       try {
         const headers = { 'Authorization': 'Bearer ' + authToken };
         const [sRes, hRes] = await Promise.all([
-          fetch('/api/me/stats', { headers }),
-          fetch('/api/me/history', { headers })
+          fetch(apiUrl('/api/me/stats'), { headers }),
+          fetch(apiUrl('/api/me/history'), { headers })
         ]);
         const sJson = await sRes.json();
         const hJson = await hRes.json();
@@ -6340,8 +6386,52 @@
         $('#btn-open-records').onclick = () => openRecordsModal('stats');
         return;
       }
+      if (!hasLiveBackend()) {
+        box.innerHTML = `<div class="auth-card">
+      <div style="font-size:14px;font-weight:900;color:#B45309;margin-bottom:6px">🌐 目前尚未連線到 QuizGo 遊戲後端伺服器</div>
+      <div style="font-size:12.5px;color:var(--mut);line-height:1.55;margin-bottom:10px">
+        ${IS_STATIC_GITHUB_PAGES
+          ? 'GitHub Pages 僅能提供靜態網頁，無法處理帳號註冊、SQLite 存檔與多人房間。請直接開啟已部署的 QuizGo 正式遊戲網址，或在下方填入後端伺服器網址：'
+          : '偵測到目前以本機檔案開啟（file://），請啟動伺服器後從 http://127.0.0.1:3000 開啟，或於下方輸入遊戲伺服器網址：'}
+      </div>
+      <input id="inp-backend-url" class="input-3d auth-field" placeholder="https://你的QuizGo遊戲網址（或 http://127.0.0.1:3000）">
+      <div class="auth-err" id="auth-err"></div>
+      <div style="display:flex;gap:8px;flex-direction:column">
+        <button type="button" class="btn-3d btn-roll intro-go" id="btn-connect-backend" style="width:100%;padding:11px 16px;font-size:16px">🔗 連線至遊戲伺服器</button>
+        <button type="button" class="mp-mini-btn" id="btn-offline-solo" style="width:100%;padding:8px 12px;font-size:13px">🎮 先體驗單人離線練習（免註冊）</button>
+      </div>
+    </div>`;
+        $('#btn-connect-backend').onclick = async () => {
+          const errEl = $('#auth-err');
+          errEl.textContent = '';
+          const norm = normalizeHttpOrigin($('#inp-backend-url').value);
+          if (!norm) {
+            errEl.textContent = '請輸入有效的 http:// 或 https:// 伺服器網址';
+            return;
+          }
+          try {
+            const probe = await fetch(norm + '/api/config');
+            const raw = await probe.text();
+            let parsed = null;
+            try { parsed = raw ? JSON.parse(raw) : null; } catch (_) { parsed = null; }
+            if (!probe.ok || !parsed || !parsed.ok) {
+              throw new Error('該網址未提供 QuizGo API（HTTP ' + probe.status + '）');
+            }
+            API_BASE = norm;
+            try { localStorage.setItem('quizgo_api_base', norm); } catch (_) { }
+            await syncServerConfig();
+            renderIntroAuth();
+          } catch (err) {
+            errEl.textContent = (err && err.message) ? err.message : '無法連線至該遊戲伺服器';
+          }
+        };
+        $('#btn-offline-solo').onclick = () => { introDone = true; showCharSelect(); };
+        return;
+      }
+
       const isReg = authMode === 'register';
       box.innerHTML = `<div class="auth-card">
+    ${IS_STATIC_GITHUB_PAGES ? `<div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px;color:#0F766E;background:#CCFBF1;padding:5px 8px;border-radius:8px;margin-bottom:8px"><span>🔗 已連線：${esc(API_BASE)}</span><button type="button" id="btn-reset-backend" style="border:none;background:transparent;color:#0F766E;font-weight:900;cursor:pointer;text-decoration:underline">更換</button></div>` : ''}
     <div class="auth-tabs">
       <button type="button" class="auth-tab ${!isReg ? 'on' : ''}" id="tab-login">🔑 會員登入</button>
       <button type="button" class="auth-tab ${isReg ? 'on' : ''}" id="tab-reg">✨ 註冊帳號</button>
@@ -6353,6 +6443,14 @@
     <button type="button" class="btn-3d btn-roll intro-go" id="btn-auth-submit" style="width:100%;padding:13px 20px;font-size:18px">${isReg ? '✨ 註冊並踏上冒險' : '🚀 登入並踏上冒險'}</button>
   </div>`;
 
+      const resetBtn = $('#btn-reset-backend');
+      if (resetBtn) {
+        resetBtn.onclick = () => {
+          API_BASE = '';
+          try { localStorage.removeItem('quizgo_api_base'); } catch (_) { }
+          renderIntroAuth();
+        };
+      }
       $('#tab-login').onclick = () => { authMode = 'login'; renderIntroAuth(); };
       $('#tab-reg').onclick = () => { authMode = 'register'; renderIntroAuth(); };
 
@@ -6362,15 +6460,16 @@
         const n = isReg ? ($('#inp-auth-nick').value || '').trim() : '';
         const errEl = $('#auth-err');
         errEl.textContent = '';
-        if (location.protocol === 'file:') {
-          errEl.textContent = '請從 http://127.0.0.1:3000 開啟遊戲以登入帳號';
+        if (!hasLiveBackend()) {
+          errEl.textContent = '請先連線至有效的 QuizGo 遊戲伺服器';
           return;
         }
         try {
           const data = await apiPost(isReg ? '/api/auth/register' : '/api/auth/login', { username: u, password: p, nickname: n });
           setAuthSession(data.user, data.token);
           introDone = true;
-          showCharSelect();
+          const resumed = await restoreAuthSession();
+          if (!resumed) showCharSelect();
         } catch (err) {
           errEl.textContent = err.message || '登入失敗';
         }
@@ -6388,7 +6487,7 @@
       <div class="qg-tag">🌟 歡迎來到臺灣島嶼冒險！請登入或註冊帳號 🌟</div>
       <div id="intro-auth-box"></div>
     </div>`;
-      if (authToken && !authUser && location.protocol !== 'file:') restoreAuthSession();
+      if (authToken && !authUser && hasLiveBackend()) restoreAuthSession();
       else renderIntroAuth();
       camAngle = Math.PI / 4 + .9; camDist = 46; camPitch = 1.28; camLook.x = 0; camLook.y = .3; camLook.z = 0; updateCamera();
       camTo({ a: Math.PI / 4 - .1, d: 18, p: .65 }, 4200, easeOutC);
@@ -6402,8 +6501,8 @@
 
     function ensureSocket() {
       if (mpSocket) return mpSocket;
-      if (typeof io === 'undefined') return null;
-      mpSocket = io({ transports: ['websocket', 'polling'] });
+      if (!hasLiveBackend() || typeof io === 'undefined') return null;
+      mpSocket = io(API_BASE, { transports: ['websocket', 'polling'] });
       mpSocket.on('room_state', room => {
         if (!room) return;
         mpRoom = room;
@@ -6461,15 +6560,27 @@
     }
 
     async function apiPost(url, body) {
+      if (!hasLiveBackend()) {
+        throw new Error('尚未連線至 QuizGo 遊戲後端伺服器，僅可使用單人離線練習');
+      }
       const headers = { 'Content-Type': 'application/json' };
       if (authToken) headers['Authorization'] = 'Bearer ' + authToken;
-      const res = await fetch(url, {
+      const res = await fetch(apiUrl(url), {
         method: 'POST',
         headers,
         body: JSON.stringify(body || {})
       });
-      const data = await res.json();
-      if (!res.ok || !data.ok) throw new Error(data.error || '操作失敗');
+      const rawText = await res.text();
+      let data = null;
+      try {
+        data = rawText ? JSON.parse(rawText) : null;
+      } catch (_) {
+        data = null;
+      }
+      if (!data || typeof data !== 'object') {
+        throw new Error(`遊戲後端目前無法處理此請求（HTTP ${res.status}），請確認已連線至正確的 QuizGo 伺服器網址`);
+      }
+      if (!res.ok || !data.ok) throw new Error(data.error || `操作失敗（HTTP ${res.status}）`);
       return data;
     }
 
@@ -6802,7 +6913,8 @@
 
       const btnCopyInv = $('#btn-copy-invite');
       if (btnCopyInv) btnCopyInv.onclick = async () => {
-        const url = `${location.origin}/?room=${mpRoom.room_code}`;
+        const inviteBase = API_BASE || location.origin;
+        const url = `${inviteBase}/?room=${encodeURIComponent(mpRoom.room_code)}`;
         try { await navigator.clipboard.writeText(url); } catch (e) { }
         try { const res = await apiPost(`/api/rooms/${mpRoom.room_code}/touch_invite`, { player_id: myPlayerId }); mpRoom = res.room; } catch (e) { }
         btnCopyInv.textContent = '✅ 已複製連結';
