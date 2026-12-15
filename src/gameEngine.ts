@@ -1,4 +1,4 @@
-import { getDb, getSqlitePath } from './db.js';
+import { enqueueWrite, getDb, getDbIdentity, runExclusive } from './db.js';
 import { CITY_LAYOUTS, CityEventChoice, pickEventNarrative, QUESTION_BANK } from './gameData.js';
 import { StartedGamePayload } from './roomManager.js';
 import { GameConfig, loadGameConfig } from './store.js';
@@ -192,7 +192,7 @@ export class GameEngine {
   }
 
   private cacheKey(roomCode: string): string {
-    return `${getSqlitePath()}::${roomCode.toUpperCase()}`;
+    return `${getDbIdentity()}::${roomCode.toUpperCase()}`;
   }
 
   registerStartedGame(roomCodeRaw: string, gamePayload: StartedGamePayload): GameState {
@@ -254,51 +254,71 @@ export class GameEngine {
     return this.getPublicState(roomCode);
   }
 
-  private loadGame(roomCodeRaw: string): GameState {
-    const roomCode = (roomCodeRaw || '').trim().toUpperCase();
-    const key = this.cacheKey(roomCode);
-    const cached = this.games.get(key);
-    if (cached) return cached;
-
-    const db = getDb();
-    const row = db
-      .prepare(
+  /**
+   * 伺服器啟動時呼叫：把資料庫中仍可能被讀取的對局載入記憶體快取。
+   * （進行中的對局，以及每個未關閉房間的最新一場對局）
+   * 之後遊戲邏輯只讀快取，資料庫寫入在背景依序執行。
+   */
+  async hydrate(): Promise<number> {
+    const rows = await runExclusive(() =>
+      getDb().all<{ game_id: number; state_json: string; room_code: string }>(
         `SELECT g.game_id, g.state_json, r.room_code
          FROM games g
          JOIN game_rooms r ON r.room_id = g.room_id
-         WHERE r.room_code = ?
-         ORDER BY g.game_id DESC
-         LIMIT 1`,
-      )
-      .get(roomCode) as { game_id: number; state_json: string; room_code: string } | undefined;
-
-    if (!row) {
-      throw new GameError('找不到進行中的對局', 404);
+         WHERE g.game_status = 'playing'
+            OR (r.room_status <> 'closed'
+                AND g.game_id = (SELECT MAX(g2.game_id) FROM games g2 WHERE g2.room_id = g.room_id))
+         ORDER BY g.game_id ASC`,
+      ),
+    );
+    let loaded = 0;
+    for (const row of rows) {
+      const parsed = this.parseStateRow(row);
+      if (parsed) {
+        this.games.set(this.cacheKey(row.room_code), parsed);
+        loaded += 1;
+      }
     }
+    return loaded;
+  }
 
+  private parseStateRow(row: {
+    game_id: number;
+    state_json: string;
+    room_code: string;
+  }): GameState | null {
     try {
       const parsed = JSON.parse(row.state_json) as GameState;
       if (parsed && Array.isArray(parsed.owners)) {
         if (!parsed.game_id) parsed.game_id = Number(row.game_id);
         if (!parsed.room_code) parsed.room_code = row.room_code;
-        this.games.set(key, parsed);
         return parsed;
       }
     } catch {
-      // fall through
+      // ignore malformed rows
     }
-    throw new GameError('對局狀態資料損毀', 500);
+    return null;
+  }
+
+  private loadGame(roomCodeRaw: string): GameState {
+    const roomCode = (roomCodeRaw || '').trim().toUpperCase();
+    const cached = this.games.get(this.cacheKey(roomCode));
+    if (cached) return cached;
+    throw new GameError('找不到進行中的對局', 404);
   }
 
   private persistState(state: GameState): void {
-    const db = getDb();
     const curPlayer = state.players[state.current_turn_idx]?.player_id ?? null;
     const status = state.phase === 'ended' ? 'ended' : 'playing';
-    db.prepare(
-      `UPDATE games
-       SET game_status = ?, current_round = ?, current_player_id = ?, state_json = ?, seq = ?
-       WHERE game_id = ?`,
-    ).run(status, state.round, curPlayer, JSON.stringify(state), state.seq, state.game_id);
+    const params = [status, state.round, curPlayer, JSON.stringify(state), state.seq, state.game_id];
+    enqueueWrite('persistState', (db) =>
+      db.run(
+        `UPDATE games
+         SET game_status = ?, current_round = ?, current_player_id = ?, state_json = ?, seq = ?
+         WHERE game_id = ?`,
+        params,
+      ),
+    );
   }
 
   private recordEvent(
@@ -309,11 +329,14 @@ export class GameEngine {
   ): void {
     state.logs.unshift(text);
     state.logs = state.logs.slice(0, 40);
-    const db = getDb();
-    db.prepare(
-      `INSERT INTO game_events (game_id, player_id, event_type, event_result, created_at)
-       VALUES (?, ?, ?, ?, ?)`,
-    ).run(state.game_id, playerId, eventType, text, Date.now() / 1000);
+    const params = [state.game_id, playerId, eventType, text, Date.now() / 1000];
+    enqueueWrite('recordEvent', (db) =>
+      db.run(
+        `INSERT INTO game_events (game_id, player_id, event_type, event_result, created_at)
+         VALUES (?, ?, ?, ?, ?)`,
+        params,
+      ),
+    );
   }
 
   private recordAnswer(
@@ -327,12 +350,7 @@ export class GameEngine {
     isCorrect: boolean,
     isDuel: boolean,
   ): void {
-    const db = getDb();
-    db.prepare(
-      `INSERT INTO answer_records
-       (game_id, room_code, city_id, player_id, tile_index, tile_name, question_idx, question_prompt, difficulty, is_correct, is_duel, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(
+    const params = [
       state.game_id,
       state.room_code,
       state.city_id,
@@ -345,6 +363,14 @@ export class GameEngine {
       isCorrect ? 1 : 0,
       isDuel ? 1 : 0,
       Date.now() / 1000,
+    ];
+    enqueueWrite('recordAnswer', (db) =>
+      db.run(
+        `INSERT INTO answer_records
+         (game_id, room_code, city_id, player_id, tile_index, tile_name, question_idx, question_prompt, difficulty, is_correct, is_duel, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        params,
+      ),
     );
   }
 
@@ -481,41 +507,40 @@ export class GameEngine {
   }
 
   private saveResults(state: GameState): void {
-    const db = getDb();
     const endedAt = Date.now() / 1000;
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      db.prepare("UPDATE games SET game_status = 'ended', ended_at = ? WHERE game_id = ?").run(
-        endedAt,
-        state.game_id,
-      );
-      const existing = db
-        .prepare('SELECT COUNT(*) AS cnt FROM game_results WHERE game_id = ?')
-        .get(state.game_id) as { cnt: number };
-      if (!existing || existing.cnt === 0) {
-        const insertStmt = db.prepare(
-          `INSERT INTO game_results
-           (game_id, player_id, knowledge_points, territory_points, asset_points, total_score, rank_no, title_name, final_status)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'finished')`,
+    const gameId = state.game_id;
+    const rows = (state.rankings || []).map((r) => [
+      gameId,
+      r.player_id,
+      r.score,
+      r.land_pts,
+      r.asset_pts,
+      r.total,
+      r.rank ?? 1,
+      r.title_name || (r.rank === 1 ? '城市知識領主' : '城市旅人'),
+    ]);
+    enqueueWrite('saveResults', (db) =>
+      db.transaction(async (tx) => {
+        await tx.run("UPDATE games SET game_status = 'ended', ended_at = ? WHERE game_id = ?", [
+          endedAt,
+          gameId,
+        ]);
+        const existing = await tx.get<{ cnt: number }>(
+          'SELECT COUNT(*) AS cnt FROM game_results WHERE game_id = ?',
+          [gameId],
         );
-        for (const r of state.rankings || []) {
-          insertStmt.run(
-            state.game_id,
-            r.player_id,
-            r.score,
-            r.land_pts,
-            r.asset_pts,
-            r.total,
-            r.rank ?? 1,
-            r.title_name || (r.rank === 1 ? '城市知識領主' : '城市旅人'),
-          );
+        if (!existing || Number(existing.cnt) === 0) {
+          for (const params of rows) {
+            await tx.run(
+              `INSERT INTO game_results
+               (game_id, player_id, knowledge_points, territory_points, asset_points, total_score, rank_no, title_name, final_status)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'finished')`,
+              params,
+            );
+          }
         }
-      }
-      db.exec('COMMIT');
-    } catch (err) {
-      db.exec('ROLLBACK');
-      throw err;
-    }
+      }),
+    );
   }
 
   private applyTollPayment(
@@ -1140,25 +1165,23 @@ export class GameEngine {
     if (!state.players.some((p) => p.player_id === playerId)) {
       throw new GameError('你不在此對局中', 403);
     }
-    this.games.delete(this.cacheKey(roomCode));
+    // 已結束的對局狀態保留在快取中（與資料庫內容相同），新對局開始時會被覆蓋。
 
-    const db = getDb();
-    const room = db
-      .prepare('SELECT room_id FROM game_rooms WHERE room_code = ?')
-      .get(roomCode) as { room_id: number } | undefined;
-    if (room) {
-      db.exec('BEGIN IMMEDIATE');
-      try {
-        db.prepare(
+    const ts = Date.now() / 1000;
+    enqueueWrite('rematch', async (db) => {
+      const room = await db.get<{ room_id: number }>(
+        'SELECT room_id FROM game_rooms WHERE room_code = ?',
+        [roomCode],
+      );
+      if (!room) return;
+      await db.transaction(async (tx) => {
+        await tx.run(
           "UPDATE game_rooms SET room_status = 'waiting', last_active_at = ?, idle_warned = 0 WHERE room_id = ?",
-        ).run(Date.now() / 1000, room.room_id);
-        db.prepare('UPDATE room_players SET is_ready = 0 WHERE room_id = ?').run(room.room_id);
-        db.exec('COMMIT');
-      } catch (err) {
-        db.exec('ROLLBACK');
-        throw err;
-      }
-    }
+          [ts, room.room_id],
+        );
+        await tx.run('UPDATE room_players SET is_ready = 0 WHERE room_id = ?', [room.room_id]);
+      });
+    });
     return { ok: true, room_code: roomCode };
   }
 
@@ -1248,35 +1271,32 @@ export class GameEngine {
     return this.getPublicState(roomCode);
   }
 
-  findActiveGameForPlayer(
+  async findActiveGameForPlayer(
     playerId: string,
-  ): { roomCode: string | null; game: GameState | null } {
+  ): Promise<{ roomCode: string | null; game: GameState | null }> {
     if (!playerId) return { roomCode: null, game: null };
 
-    const db = getDb();
-    const rows = db
-      .prepare(
+    const rows = await runExclusive(() =>
+      getDb().all<{ game_id: number; state_json: string; room_code: string }>(
         `SELECT g.game_id, g.state_json, r.room_code
          FROM games g
          JOIN game_rooms r ON r.room_id = g.room_id
          WHERE g.game_status = 'playing' AND r.room_status = 'playing'
          ORDER BY g.game_id DESC`,
-      )
-      .all() as Array<{ game_id: number; state_json: string; room_code: string }>;
+      ),
+    );
 
     for (const row of rows) {
-      try {
-        const parsed = JSON.parse(row.state_json) as GameState;
-        if (
-          parsed &&
-          parsed.phase !== 'ended' &&
-          parsed.players.some((p) => p.player_id === playerId)
-        ) {
-          this.games.set(this.cacheKey(row.room_code), parsed);
-          return { roomCode: row.room_code, game: this.getPublicState(row.room_code) };
-        }
-      } catch {
-        // ignore malformed rows
+      // 記憶體快取中的狀態永遠是最新的；資料庫只用來找出「哪些房間正在對局」
+      const key = this.cacheKey(row.room_code);
+      const parsed = this.games.get(key) ?? this.parseStateRow(row);
+      if (
+        parsed &&
+        parsed.phase !== 'ended' &&
+        parsed.players.some((p) => p.player_id === playerId)
+      ) {
+        if (!this.games.has(key)) this.games.set(key, parsed);
+        return { roomCode: row.room_code, game: this.getPublicState(row.room_code) };
       }
     }
     return { roomCode: null, game: null };
@@ -1285,19 +1305,15 @@ export class GameEngine {
   processTimeouts(now?: number): GameState[] {
     const ts = now ?? Date.now() / 1000;
     const updated: GameState[] = [];
-    const db = getDb();
+    const prefix = `${getDbIdentity()}::`;
+    const codes: string[] = [];
+    for (const [key, st] of this.games) {
+      if (key.startsWith(prefix) && st.phase !== 'ended') {
+        codes.push(key.slice(prefix.length));
+      }
+    }
 
-    const rows = db
-      .prepare(
-        `SELECT g.game_id, g.state_json, r.room_code
-         FROM games g
-         JOIN game_rooms r ON r.room_id = g.room_id
-         WHERE g.game_status = 'playing'`,
-      )
-      .all() as Array<{ game_id: number; state_json: string; room_code: string }>;
-
-    for (const row of rows) {
-      const code = row.room_code;
+    for (const code of codes) {
       const st = this.loadGame(code);
       const ph = st.phase;
       const dl = st.phase_deadline;

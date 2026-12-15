@@ -1,34 +1,51 @@
 import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
-import { getDb } from './db.js';
+import { getDb, runExclusive } from './db.js';
 import { UserRecord } from './store.js';
 
 let cachedSigningKey: string | null = null;
+
+/**
+ * 啟動時呼叫一次：準備登入 token 的簽章金鑰。
+ * 優先使用環境變數 QUIZGO_SECRET_KEY；沒有設定時從資料庫 app_meta 讀取，
+ * 資料庫也沒有就隨機產生一組並存起來（重啟後登入狀態不會失效）。
+ */
+export async function initAuth(): Promise<void> {
+  cachedSigningKey = null;
+  const envKey = (process.env.QUIZGO_SECRET_KEY || '').trim();
+  if (envKey) return;
+
+  cachedSigningKey = await runExclusive(async () => {
+    const db = getDb();
+    const existing = await db.get<{ meta_value: string }>(
+      'SELECT meta_value FROM app_meta WHERE meta_key = ?',
+      ['auth_signing_secret'],
+    );
+    if (existing && existing.meta_value) {
+      return existing.meta_value;
+    }
+    const generated = crypto.randomBytes(32).toString('hex');
+    try {
+      await db.run('INSERT INTO app_meta (meta_key, meta_value) VALUES (?, ?)', [
+        'auth_signing_secret',
+        generated,
+      ]);
+    } catch {
+      // 若同時有其他程序寫入（主鍵重複），改讀取已存在的值
+    }
+    const row = await db.get<{ meta_value: string }>(
+      'SELECT meta_value FROM app_meta WHERE meta_key = ?',
+      ['auth_signing_secret'],
+    );
+    return row?.meta_value || generated;
+  });
+}
 
 function getSigningKey(): string {
   const envKey = (process.env.QUIZGO_SECRET_KEY || '').trim();
   if (envKey) return envKey;
   if (cachedSigningKey) return cachedSigningKey;
-
-  const db = getDb();
-  const existing = db
-    .prepare('SELECT meta_value FROM app_meta WHERE meta_key = ?')
-    .get('auth_signing_secret') as { meta_value: string } | undefined;
-  if (existing && existing.meta_value) {
-    cachedSigningKey = existing.meta_value;
-    return cachedSigningKey;
-  }
-
-  const generated = crypto.randomBytes(32).toString('hex');
-  db.prepare('INSERT OR IGNORE INTO app_meta (meta_key, meta_value) VALUES (?, ?)').run(
-    'auth_signing_secret',
-    generated,
-  );
-  const row = db
-    .prepare('SELECT meta_value FROM app_meta WHERE meta_key = ?')
-    .get('auth_signing_secret') as { meta_value: string } | undefined;
-  cachedSigningKey = row?.meta_value || generated;
-  return cachedSigningKey;
+  throw new Error('簽章金鑰尚未初始化，請先呼叫 await initAuth()');
 }
 
 export class AuthError extends Error {
@@ -114,21 +131,23 @@ export async function registerUser(
     throw new AuthError('密碼長度至少須為 4 個字元');
   }
 
-  const db = getDb();
-  const existing = db
-    .prepare('SELECT user_id FROM users WHERE username = ?')
-    .get(username) as { user_id: number } | undefined;
-  if (existing) {
-    throw new AuthError('此帳號已被註冊，請改用其他帳號或直接登入', 409);
-  }
-
   const pwHash = await bcrypt.hash(passwordRaw, 10);
   const now = Date.now() / 1000;
-  const res = db
-    .prepare('INSERT INTO users (username, password_hash, nickname, created_at) VALUES (?, ?, ?, ?)')
-    .run(username, pwHash, nickname, now);
+  const userId = await runExclusive(async () => {
+    const db = getDb();
+    const existing = await db.get<{ user_id: number }>(
+      'SELECT user_id FROM users WHERE username = ?',
+      [username],
+    );
+    if (existing) {
+      throw new AuthError('此帳號已被註冊，請改用其他帳號或直接登入', 409);
+    }
+    return db.insert(
+      'INSERT INTO users (username, password_hash, nickname, created_at) VALUES (?, ?, ?, ?)',
+      [username, pwHash, nickname, now],
+    );
+  });
 
-  const userId = Number(res.lastInsertRowid);
   const userInfo: AuthUser = {
     user_id: userId,
     player_id: `u_${userId}`,
@@ -147,10 +166,9 @@ export async function loginUser(
     throw new AuthError('請輸入帳號與密碼');
   }
 
-  const db = getDb();
-  const row = db
-    .prepare('SELECT * FROM users WHERE username = ?')
-    .get(username) as UserRecord | undefined;
+  const row = await runExclusive(() =>
+    getDb().get<UserRecord>('SELECT * FROM users WHERE username = ?', [username]),
+  );
   if (!row || !(await bcrypt.compare(passwordRaw, row.password_hash))) {
     throw new AuthError('帳號或密碼錯誤', 401);
   }
