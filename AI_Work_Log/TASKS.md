@@ -31,3 +31,7 @@
 - [x] QG-LOG-003：建立或更新 `.github/copilot-instructions.md`。完成條件：讀取並遵循根目錄 `AGENTS.md`。
 - [x] QG-LOG-004：建立必需 `AI_Work_Log` 文件並保留既有歷史。完成條件：README、CURRENT_STATUS、WORK_LOG、TASKS、DECISIONS、ISSUES、TEST_LOG、CHANGELOG 與 HANDOVER 均存在且內容一致。
 - [x] QG-LOG-005：驗證文件與 Git 狀態。完成條件：所有文件可讀、差異範圍正確、無 Push／Merge／部署。
+
+## V2.1 Phase 0（Session `qg-20261215-224148`）
+
+- [ ] QG-V21-PHASE0：IN_PROGRESS；已完成程式碼／workflow 盤點、build／lint／SQLite smoke 與測試基線，已建立 `docs/v2.1/AUDIT.md`、`IMPLEMENTATION_PLAN.md`、`TEST_REPORT.md`、`KNOWN_ISSUES.md`；待文件／diff 檢查、工作紀錄同步及本機 Commit。Phase 0 回報驗收後停下等待使用者確認，不進入 Phase 1。

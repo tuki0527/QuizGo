@@ -97,3 +97,14 @@ QUIZGO_SQLITE_PATH=/tmp/quizgo_verify.db TEST_PORT=3101 npx tsx scripts/verify_a
 ```
 
 完整開發盤點與測試紀錄請見 `AI_Work_Log/`。
+
+## QuizGo V2.1 — Stability & Security Update
+
+Phase 0 審查與測試基線文件：
+
+- [Audit](docs/v2.1/AUDIT.md)
+- [Phase 1–9 implementation plan](docs/v2.1/IMPLEMENTATION_PLAN.md)
+- [Test baseline report](docs/v2.1/TEST_REPORT.md)
+- [Known issues](docs/v2.1/KNOWN_ISSUES.md)
+
+此階段只建立審查、計畫及基線文件，未修正 V2.1 功能或安全問題。基線中的 build、lint 與隔離 SQLite HTTP smoke 通過；`npm audit` 回報 2 high，既有 regression runner 最終因 Windows SQLite teardown `EBUSY` 失敗；MSSQL adapter、Azure SQL 與 Browser E2E 未執行。完整狀態以測試報告為準；Phase 1 尚待 Phase 0 人工驗收。

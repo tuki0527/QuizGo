@@ -1,5 +1,12 @@
 # AI_Work_Log 交接說明（QuizGo）
 
+## V2.1 規格來源與目前 Phase
+
+- V2.1 唯一權威規格為使用者提供的《QuizGo V2.1 — Stability & Security Update》Markdown；先前 PDF 中文擷取受阻歷史保留於 `WORK_LOG.md`，舊 PDF 不作為 V2.1 規格。
+- 目前 Session：`qg-20261215-224148`；Phase 0 審查／測試基線完成後需由使用者驗收，確認前不可進入 Phase 1。
+- 本版審查、計畫及基線結果：[`docs/v2.1/AUDIT.md`](../docs/v2.1/AUDIT.md)、[`IMPLEMENTATION_PLAN.md`](../docs/v2.1/IMPLEMENTATION_PLAN.md)、[`TEST_REPORT.md`](../docs/v2.1/TEST_REPORT.md)、[`KNOWN_ISSUES.md`](../docs/v2.1/KNOWN_ISSUES.md)。
+- Phase 0 測試結果不得混淆：build／lint／SQLite smoke PASS；`npm audit` 2 high；既有 regression runner teardown FAIL；MSSQL adapter、Azure、`npm test` 與 Browser E2E NOT_RUN。詳見 `TEST_LOG.md`。
+
 本目錄集中記錄 AI 依據《QuizGo 開發項目盤點》4 份 PDF 執行開發、SQLite 持久化、回歸測試與功能擴充之完整歷程。
 
 ## 目錄結構與用途

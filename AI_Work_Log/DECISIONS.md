@@ -95,3 +95,34 @@
   - 缺點及代價：每次重要操作需要額外更新紀錄，增加 Agent 執行成本。
   - 影響範圍：後續所有開發、測試、除錯、Git 與資料庫操作。
   - 是否需要後續重新評估：否；除非專案團隊正式變更紀錄流程。
+
+---
+
+## V2.1 Phase 0 決策
+
+### D-20261215-V21-01：以使用者提供的 Markdown 作為 V2.1 唯一權威規格
+
+- **日期：** 2026-12-15
+- **背景：** Repository 舊 PDF 的中文內容無法可靠擷取；其內容亦非本次 V2.1 完整驗收規格。
+- **選項：** 依舊 PDF 推測；或依使用者本輪提供的完整 V2.1 Markdown 規格執行。
+- **決定：** 使用本輪完整 Markdown 規格；舊 PDF 不作為 V2.1 權威來源。保留先前 PDF 受阻紀錄並標示已解除。
+- **理由／影響：** 可依明確 Phase 0 驗收條件盤點，避免把既有功能清單誤當本版規格。
+- **狀態：** 已採用；Phase 0 報告見 `docs/v2.1/`。
+
+### D-20261215-V21-02：Phase 0 只同步 lockfile，不升級有 audit findings 的 MSSQL major
+
+- **日期：** 2026-12-15
+- **背景：** `package.json` 宣告 `mssql`，原 lockfile 根 dependency metadata 不一致；clean install 無法作為可靠基線。audit 指向 `mssql@12.8.4` 修正，但屬 major upgrade。
+- **選項：** 不處理 lockfile；只修復 lockfile metadata；或同時升級 `mssql` major。
+- **決定：** 以 `npm install --ignore-scripts` 同步並以 `npm ci --ignore-scripts` 驗證 lockfile；Phase 0 不升級 `mssql`。
+- **理由／影響：** Phase 0 不做功能／依賴重構；major upgrade 需 Phase 6 adapter 相容性與測試。audit 2 high 保持 OPEN／release blocker。
+- **狀態：** lockfile 同步完成；依賴弱點未修復。
+
+### D-20261215-V21-03：不以既有 SQL Server Express 取代隔離應用測試環境
+
+- **日期：** 2026-12-15
+- **背景：** 本機 SQL Server 2022 Express 可由 `sqlcmd` 以目前 Windows 身分唯讀連線，但專案沒有獨立應用測試 DB／登入或 MSSQL Mock。
+- **選項：** 修改本機登入／DB 配置；建立並清除本機測試 DB；或只驗證唯讀連線能力並將 adapter 測試標 NOT_RUN。
+- **決定：** 僅執行唯讀版本與資料庫識別查詢；不建立／變更／刪除 DB，不改登入設定；MSSQL adapter 整合標記 NOT_RUN。
+- **理由／影響：** 避免未經確認觸碰既有本機 DB；後續 Phase 6 需先建立可重現隔離 fixture。Azure SQL 永不作 Phase 0 測試目標。
+- **狀態：** 已執行唯讀檢查；無 DB 副作用。
