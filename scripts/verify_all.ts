@@ -3,7 +3,7 @@ import { spawn, ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
-import { initDb, getDb } from '../src/db.js';
+import { initDb, getDb, flushWrites } from '../src/db.js';
 import { CITY_LAYOUTS, QUESTION_BANK, QuestionEntry } from '../src/gameData.js';
 import { GameEngine, GameError, GameState } from '../src/gameEngine.js';
 import { RoomManager, RoomError } from '../src/roomManager.js';
@@ -230,7 +230,7 @@ function playStepWithCorrectAnswer(
 async function runTests() {
   cleanupDbFiles(TEST_DB_PATH);
   process.env.QUIZGO_SQLITE_PATH = TEST_DB_PATH;
-  initDb();
+  await initDb();
 
   console.log('1) 驗證 P0 #1 棋盤資料一致性與前端腳本語法...');
   const cfg = loadGameConfig();
@@ -290,12 +290,12 @@ async function runTests() {
   const engine = new GameEngine();
 
   // Create a sandbox room for unit/matrix checks
-  const rUnit = rm.createRoom('u_a', '玩家A', 2, 0); // Tainan (base_price 90, lv1 cost 72), char 0 (黑熊)
-  rm.joinRoom(rUnit.room_code, 'u_b', '玩家B');
-  rm.selectCharacter(rUnit.room_code, 'u_b', 1); // 梅花鹿
-  rm.setReady(rUnit.room_code, 'u_a', true);
-  rm.setReady(rUnit.room_code, 'u_b', true);
-  const startedUnit = rm.startGame(rUnit.room_code, 'u_a');
+  const rUnit = await rm.createRoom('u_a', '玩家A', 2, 0); // Tainan (base_price 90, lv1 cost 72), char 0 (黑熊)
+  await rm.joinRoom(rUnit.room_code, 'u_b', '玩家B');
+  await rm.selectCharacter(rUnit.room_code, 'u_b', 1); // 梅花鹿
+  await rm.setReady(rUnit.room_code, 'u_a', true);
+  await rm.setReady(rUnit.room_code, 'u_b', true);
+  const startedUnit = await rm.startGame(rUnit.room_code, 'u_a');
   let st = engine.registerStartedGame(rUnit.room_code, startedUnit.gameState);
   const firstId = st.players[0].player_id;
   const secondId = st.players[1].player_id;
@@ -332,12 +332,12 @@ async function runTests() {
   assert.equal(st.players[1].coins, 90, '踩地玩家應扣 10 過路費');
 
   // Deterministic duel & auto-sell & all 8 character skills + all 3 cards + all 4 cities events tests directly on engine state:
-  const testRoom = rm.createRoom('m1', '測試1', 0, 0);
-  rm.joinRoom(testRoom.room_code, 'm2', '測試2');
-  rm.selectCharacter(testRoom.room_code, 'm2', 5);
-  rm.setReady(testRoom.room_code, 'm1', true);
-  rm.setReady(testRoom.room_code, 'm2', true);
-  const sg2 = rm.startGame(testRoom.room_code, 'm1');
+  const testRoom = await rm.createRoom('m1', '測試1', 0, 0);
+  await rm.joinRoom(testRoom.room_code, 'm2', '測試2');
+  await rm.selectCharacter(testRoom.room_code, 'm2', 5);
+  await rm.setReady(testRoom.room_code, 'm1', true);
+  await rm.setReady(testRoom.room_code, 'm2', true);
+  const sg2 = await rm.startGame(testRoom.room_code, 'm1');
   engine.registerStartedGame(testRoom.room_code, sg2.gameState);
   const internalM = (engine as any).loadGame(testRoom.room_code) as GameState;
   // Pin deterministic player order & stats for matrix checks
@@ -555,20 +555,45 @@ async function runTests() {
   // Test RoomManager.tickTimers() background rules (single-player countdown, 9m warn, 10m dissolve)
   {
     const db = getDb();
-    const rSolo = rm.createRoom('timer_solo', '單人測試', 0, 0);
+    const rSolo = await rm.createRoom('timer_solo', '單人測試', 0, 0);
     const now = Date.now() / 1000;
-    db.prepare('UPDATE game_rooms SET insufficient_deadline = ? WHERE room_code = ?').run(now - 5, rSolo.room_code);
-    let evs = rm.tickTimers(now);
+    await db.run('UPDATE game_rooms SET insufficient_deadline = ? WHERE room_code = ?', [now - 5, rSolo.room_code]);
+    let evs = await rm.tickTimers(now);
     assert.ok(evs.some((e) => e.room_code === rSolo.room_code && e.type === 'room_closed' && e.reason === 'insufficient_players'));
 
-    const rIdle = rm.createRoom('timer_idle1', '閒置1', 0, 0);
-    rm.joinRoom(rIdle.room_code, 'timer_idle2', '閒置2');
-    db.prepare('UPDATE game_rooms SET last_active_at = ?, idle_warned = 0 WHERE room_code = ?').run(now - 545, rIdle.room_code);
-    evs = rm.tickTimers(now);
+    const rIdle = await rm.createRoom('timer_idle1', '閒置1', 0, 0);
+    await rm.joinRoom(rIdle.room_code, 'timer_idle2', '閒置2');
+    await db.run('UPDATE game_rooms SET last_active_at = ?, idle_warned = 0 WHERE room_code = ?', [now - 545, rIdle.room_code]);
+    evs = await rm.tickTimers(now);
     assert.ok(evs.some((e) => e.room_code === rIdle.room_code && e.type === 'room_idle_warning'));
-    db.prepare('UPDATE game_rooms SET last_active_at = ? WHERE room_code = ?').run(now - 605, rIdle.room_code);
-    evs = rm.tickTimers(now);
+    await db.run('UPDATE game_rooms SET last_active_at = ? WHERE room_code = ?', [now - 605, rIdle.room_code]);
+    evs = await rm.tickTimers(now);
     assert.ok(evs.some((e) => e.room_code === rIdle.room_code && e.type === 'room_closed' && e.reason === 'idle_timeout'));
+  }
+
+  // 驗證背景寫入確實寫進資料庫
+  await flushWrites();
+  {
+    const db = getDb();
+    const ev = await db.get<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM game_events');
+    const ans = await db.get<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM answer_records');
+    assert.ok(Number(ev?.cnt) > 0, '背景寫入的 game_events 應存在');
+    assert.ok(Number(ans?.cnt) > 0, '背景寫入的 answer_records 應存在');
+    const persisted = await db.get<{ state_json: string }>(
+      'SELECT state_json FROM games WHERE game_id = ?',
+      [internalM.game_id],
+    );
+    assert.equal(JSON.parse(persisted!.state_json).seq, internalM.seq, '資料庫中的對局狀態應與記憶體一致');
+    // 重新建立引擎並從資料庫載入（模擬伺服器重啟）
+    const engine2 = new GameEngine();
+    const loaded = await engine2.hydrate();
+    assert.ok(loaded >= 2, `重啟後應載入對局，實際=${loaded}`);
+    assert.equal(engine2.getPublicState(testRoom.room_code).seq, internalM.seq);
+  }
+
+  if (process.env.SKIP_SERVER_TESTS === '1') {
+    console.log('✅ 單元測試全部通過（已略過 Live 伺服器測試）');
+    return;
   }
 
   console.log('4) 啟動獨立測試伺服器驗證 Live HTTP + Socket.IO 雙人/三人/四人對局、事件敘述同步、斷線重連與重啟恢復...');

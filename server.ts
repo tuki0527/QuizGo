@@ -2,13 +2,14 @@ import http from 'http';
 import path from 'path';
 import express, { NextFunction, Request, Response } from 'express';
 import { Server as SocketIOServer } from 'socket.io';
-import { AuthError, AuthUser, loginUser, registerUser, verifyToken } from './src/auth.js';
-import { getDb, initDb } from './src/db.js';
+import { AuthError, AuthUser, initAuth, loginUser, registerUser, verifyToken } from './src/auth.js';
+import { closeDb, getDb, getDbDialect, initDb, runExclusive } from './src/db.js';
 import { CITY_EVENTS, QUESTION_BANK } from './src/gameData.js';
 import { GameEngine, GameError } from './src/gameEngine.js';
 import { RoomError, RoomManager } from './src/roomManager.js';
 
-initDb();
+await initDb();
+await initAuth();
 
 const DEFAULT_ALLOWED_ORIGINS = ['https://tuki0527.github.io'];
 
@@ -126,6 +127,10 @@ app.use(express.json());
 
 const roomManager = new RoomManager();
 const gameEngine = new GameEngine();
+const hydratedGames = await gameEngine.hydrate();
+if (hydratedGames > 0) {
+  console.log(`[db] 已從資料庫載入 ${hydratedGames} 場對局狀態`);
+}
 
 const sidMap = new Map<string, { roomCode: string; playerId: string }>();
 let bgStarted = false;
@@ -133,9 +138,12 @@ let bgStarted = false;
 function ensureBackgroundLoop(): void {
   if (bgStarted) return;
   bgStarted = true;
-  setInterval(() => {
+  let tickRunning = false;
+  setInterval(async () => {
+    if (tickRunning) return;
+    tickRunning = true;
     try {
-      const events = roomManager.tickTimers();
+      const events = await roomManager.tickTimers();
       for (const ev of events) {
         const code = ev.room_code;
         if (ev.type === 'room_idle_warning') {
@@ -149,6 +157,8 @@ function ensureBackgroundLoop(): void {
       }
     } catch (err) {
       console.warn('Timer loop error:', err);
+    } finally {
+      tickRunning = false;
     }
   }, 2000);
 }
@@ -188,7 +198,7 @@ app.get(['/', '/index.html', '/templates/index.html', '/QuizGo', '/QuizGo/'], se
 app.get('/health', (_req: Request, res: Response) => {
   res.json({
     ok: true,
-    db: 'sqlite',
+    db: getDbDialect(),
     uptime_sec: Math.round(process.uptime()),
   });
 });
@@ -217,207 +227,216 @@ app.post('/api/auth/login', async (req: Request, res: Response, next: NextFuncti
   }
 });
 
-app.get('/api/auth/me', (req: Request, res: Response) => {
-  const user = currentUserFromHeader(req);
-  if (!user) {
-    res.status(401).json({ ok: false, error: '尚未登入或登入已過期' });
-    return;
+app.get('/api/auth/me', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const user = currentUserFromHeader(req);
+    if (!user) {
+      res.status(401).json({ ok: false, error: '尚未登入或登入已過期' });
+      return;
+    }
+    const { roomCode, game } = await gameEngine.findActiveGameForPlayer(user.player_id);
+    res.json({
+      ok: true,
+      user,
+      active_room_code: roomCode,
+      active_game: game,
+    });
+  } catch (err) {
+    next(err);
   }
-  const { roomCode, game } = gameEngine.findActiveGameForPlayer(user.player_id);
-  res.json({
-    ok: true,
-    user,
-    active_room_code: roomCode,
-    active_game: game,
-  });
 });
 
-app.get('/api/me/history', (req: Request, res: Response) => {
-  const user = currentUserFromHeader(req);
-  if (!user) {
-    res.status(401).json({ ok: false, error: '請先登入後再查詢歷史對局' });
-    return;
+app.get('/api/me/history', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const user = currentUserFromHeader(req);
+    if (!user) {
+      res.status(401).json({ ok: false, error: '請先登入後再查詢歷史對局' });
+      return;
+    }
+    const isMssql = getDbDialect() === 'mssql';
+    const rows = await runExclusive(() =>
+      getDb().all(
+        `SELECT ${isMssql ? 'TOP 30 ' : ''}gr.result_id, gr.game_id, gr.knowledge_points, gr.territory_points,
+                gr.asset_points, gr.total_score, gr.rank_no, gr.title_name, gr.final_status,
+                g.city_id, g.current_round, g.started_at, g.ended_at,
+                r.room_code,
+                (SELECT COUNT(*) FROM game_results gr2 WHERE gr2.game_id = gr.game_id) AS player_count
+         FROM game_results gr
+         JOIN games g ON g.game_id = gr.game_id
+         JOIN game_rooms r ON r.room_id = g.room_id
+         WHERE gr.player_id = ?
+         ORDER BY COALESCE(g.ended_at, g.started_at) DESC, gr.result_id DESC
+         ${isMssql ? '' : 'LIMIT 30'}`,
+        [user.player_id],
+      ),
+    );
+
+    const history = rows.map((row) => {
+      const cityId = Number(row.city_id ?? 0);
+      const cityName = roomManager.cities[cityId]?.name || '臺北市';
+      return {
+        result_id: Number(row.result_id),
+        game_id: Number(row.game_id),
+        room_code: String(row.room_code),
+        city_id: cityId,
+        city_name: cityName,
+        player_count: Number(row.player_count || 2),
+        rounds: Number(row.current_round || 8),
+        knowledge_points: Number(row.knowledge_points),
+        territory_points: Number(row.territory_points),
+        asset_points: Number(row.asset_points),
+        total_score: Number(row.total_score),
+        rank_no: Number(row.rank_no),
+        title_name: row.title_name ? String(row.title_name) : '城市旅人',
+        final_status: String(row.final_status || 'finished'),
+        started_at: Number(row.started_at),
+        ended_at: row.ended_at ? Number(row.ended_at) : null,
+      };
+    });
+
+    res.json({ ok: true, history });
+  } catch (err) {
+    next(err);
   }
-  const db = getDb();
-  const rows = db
-    .prepare(
-      `SELECT gr.result_id, gr.game_id, gr.knowledge_points, gr.territory_points,
-              gr.asset_points, gr.total_score, gr.rank_no, gr.title_name, gr.final_status,
-              g.city_id, g.current_round, g.started_at, g.ended_at,
-              r.room_code,
-              (SELECT COUNT(*) FROM game_results gr2 WHERE gr2.game_id = gr.game_id) AS player_count
-       FROM game_results gr
-       JOIN games g ON g.game_id = gr.game_id
-       JOIN game_rooms r ON r.room_id = g.room_id
-       WHERE gr.player_id = ?
-       ORDER BY COALESCE(g.ended_at, g.started_at) DESC, gr.result_id DESC
-       LIMIT 30`,
-    )
-    .all(user.player_id) as Array<Record<string, unknown>>;
-
-  const history = rows.map((row) => {
-    const cityId = Number(row.city_id ?? 0);
-    const cityName = roomManager.cities[cityId]?.name || '臺北市';
-    return {
-      result_id: Number(row.result_id),
-      game_id: Number(row.game_id),
-      room_code: String(row.room_code),
-      city_id: cityId,
-      city_name: cityName,
-      player_count: Number(row.player_count || 2),
-      rounds: Number(row.current_round || 8),
-      knowledge_points: Number(row.knowledge_points),
-      territory_points: Number(row.territory_points),
-      asset_points: Number(row.asset_points),
-      total_score: Number(row.total_score),
-      rank_no: Number(row.rank_no),
-      title_name: row.title_name ? String(row.title_name) : '城市旅人',
-      final_status: String(row.final_status || 'finished'),
-      started_at: Number(row.started_at),
-      ended_at: row.ended_at ? Number(row.ended_at) : null,
-    };
-  });
-
-  res.json({ ok: true, history });
 });
 
-app.get('/api/me/stats', (req: Request, res: Response) => {
-  const user = currentUserFromHeader(req);
-  if (!user) {
-    res.status(401).json({ ok: false, error: '請先登入後再查詢答題統計' });
-    return;
-  }
-  const db = getDb();
+app.get('/api/me/stats', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const user = currentUserFromHeader(req);
+    if (!user) {
+      res.status(401).json({ ok: false, error: '請先登入後再查詢答題統計' });
+      return;
+    }
+    const isMssql = getDbDialect() === 'mssql';
+    const pid = user.player_id;
+    const { gameAgg, ansAgg, cityRows, diffRows, recentRows } = await runExclusive(async () => {
+      const db = getDb();
 
-  const gameAgg = db
-    .prepare(
-      `SELECT COUNT(*) AS games_played,
-              SUM(CASE WHEN rank_no = 1 THEN 1 ELSE 0 END) AS wins,
-              MAX(total_score) AS best_score,
-              AVG(total_score) AS avg_score
-       FROM game_results
-       WHERE player_id = ?`,
-    )
-    .get(user.player_id) as Record<string, unknown>;
-
-  const ansAgg = db
-    .prepare(
-      `SELECT COUNT(*) AS total_answers,
-              SUM(CASE WHEN is_correct = 1 THEN 1 ELSE 0 END) AS correct_answers,
-              SUM(CASE WHEN is_duel = 1 THEN 1 ELSE 0 END) AS duel_total,
-              SUM(CASE WHEN is_duel = 1 AND is_correct = 1 THEN 1 ELSE 0 END) AS duel_correct
-       FROM answer_records
-       WHERE player_id = ?`,
-    )
-    .get(user.player_id) as Record<string, unknown>;
-
-  const totalAnswers = Number(ansAgg.total_answers || 0);
-  const correctAnswers = Number(ansAgg.correct_answers || 0);
-  const duelTotal = Number(ansAgg.duel_total || 0);
-  const duelCorrect = Number(ansAgg.duel_correct || 0);
-
-  const cityRows = db
-    .prepare(
-      `SELECT city_id,
-              COUNT(*) AS total,
-              SUM(CASE WHEN is_correct = 1 THEN 1 ELSE 0 END) AS correct
-       FROM answer_records
-       WHERE player_id = ?
-       GROUP BY city_id
-       ORDER BY city_id ASC`,
-    )
-    .all(user.player_id) as Array<Record<string, unknown>>;
-
-  const byCityMap = new Map<number, { total: number; correct: number }>();
-  for (const r of cityRows) {
-    byCityMap.set(Number(r.city_id), {
-      total: Number(r.total || 0),
-      correct: Number(r.correct || 0),
+      const gameAgg = (await db.get(
+          `SELECT COUNT(*) AS games_played,
+                  SUM(CASE WHEN rank_no = 1 THEN 1 ELSE 0 END) AS wins,
+                  MAX(total_score) AS best_score,
+                  AVG(CAST(total_score AS FLOAT)) AS avg_score
+           FROM game_results
+           WHERE player_id = ?`,
+        [pid],
+      )) as Record<string, unknown>;
+      const ansAgg = (await db.get(
+          `SELECT COUNT(*) AS total_answers,
+                  SUM(CASE WHEN is_correct = 1 THEN 1 ELSE 0 END) AS correct_answers,
+                  SUM(CASE WHEN is_duel = 1 THEN 1 ELSE 0 END) AS duel_total,
+                  SUM(CASE WHEN is_duel = 1 AND is_correct = 1 THEN 1 ELSE 0 END) AS duel_correct
+           FROM answer_records
+           WHERE player_id = ?`,
+        [pid],
+      )) as Record<string, unknown>;
+      const cityRows = await db.all(
+          `SELECT city_id,
+                  COUNT(*) AS total,
+                  SUM(CASE WHEN is_correct = 1 THEN 1 ELSE 0 END) AS correct
+           FROM answer_records
+           WHERE player_id = ?
+           GROUP BY city_id
+           ORDER BY city_id ASC`,
+        [pid],
+      );
+      const diffRows = await db.all(
+          `SELECT difficulty,
+                  COUNT(*) AS total,
+                  SUM(CASE WHEN is_correct = 1 THEN 1 ELSE 0 END) AS correct
+           FROM answer_records
+           WHERE player_id = ?
+           GROUP BY difficulty`,
+        [pid],
+      );
+      const recentRows = await db.all(
+          `SELECT ${isMssql ? 'TOP 15 ' : ''}city_id, tile_name, question_prompt, difficulty, is_correct, is_duel, created_at
+           FROM answer_records
+           WHERE player_id = ?
+           ORDER BY created_at DESC, record_id DESC
+           ${isMssql ? '' : 'LIMIT 15'}`,
+        [pid],
+      );
+      return { gameAgg, ansAgg, cityRows, diffRows, recentRows };
     });
-  }
 
-  const by_city = roomManager.cities.map((c) => {
-    const stat = byCityMap.get(c.id) || { total: 0, correct: 0 };
-    return {
-      city_id: c.id,
-      city_name: c.name,
-      total: stat.total,
-      correct: stat.correct,
-      accuracy_rate: stat.total > 0 ? Math.round((stat.correct / stat.total) * 1000) / 10 : 0,
-    };
-  });
+    const totalAnswers = Number(ansAgg.total_answers || 0);
+    const correctAnswers = Number(ansAgg.correct_answers || 0);
+    const duelTotal = Number(ansAgg.duel_total || 0);
+    const duelCorrect = Number(ansAgg.duel_correct || 0);
 
-  const diffRows = db
-    .prepare(
-      `SELECT difficulty,
-              COUNT(*) AS total,
-              SUM(CASE WHEN is_correct = 1 THEN 1 ELSE 0 END) AS correct
-       FROM answer_records
-       WHERE player_id = ?
-       GROUP BY difficulty`,
-    )
-    .all(user.player_id) as Array<Record<string, unknown>>;
+    const byCityMap = new Map<number, { total: number; correct: number }>();
+    for (const r of cityRows) {
+      byCityMap.set(Number(r.city_id), {
+        total: Number(r.total || 0),
+        correct: Number(r.correct || 0),
+      });
+    }
 
-  const diffMap = new Map<string, { total: number; correct: number }>();
-  for (const r of diffRows) {
-    diffMap.set(String(r.difficulty || 'medium'), {
-      total: Number(r.total || 0),
-      correct: Number(r.correct || 0),
+    const by_city = roomManager.cities.map((c) => {
+      const stat = byCityMap.get(c.id) || { total: 0, correct: 0 };
+      return {
+        city_id: c.id,
+        city_name: c.name,
+        total: stat.total,
+        correct: stat.correct,
+        accuracy_rate: stat.total > 0 ? Math.round((stat.correct / stat.total) * 1000) / 10 : 0,
+      };
     });
+
+    const diffMap = new Map<string, { total: number; correct: number }>();
+    for (const r of diffRows) {
+      diffMap.set(String(r.difficulty || 'medium'), {
+        total: Number(r.total || 0),
+        correct: Number(r.correct || 0),
+      });
+    }
+
+    const by_difficulty = (['easy', 'medium', 'hard'] as const).map((d) => {
+      const stat = diffMap.get(d) || { total: 0, correct: 0 };
+      return {
+        difficulty: d,
+        total: stat.total,
+        correct: stat.correct,
+        accuracy_rate: stat.total > 0 ? Math.round((stat.correct / stat.total) * 1000) / 10 : 0,
+      };
+    });
+
+    const recent_answers = recentRows.map((r) => {
+      const cid = Number(r.city_id ?? 0);
+      return {
+        city_id: cid,
+        city_name: roomManager.cities[cid]?.name || '臺北市',
+        tile_name: String(r.tile_name),
+        question_prompt: String(r.question_prompt),
+        difficulty: String(r.difficulty || 'medium'),
+        is_correct: Boolean(r.is_correct),
+        is_duel: Boolean(r.is_duel),
+        created_at: Number(r.created_at),
+      };
+    });
+
+    res.json({
+      ok: true,
+      stats: {
+        games_played: Number(gameAgg.games_played || 0),
+        wins: Number(gameAgg.wins || 0),
+        best_score: Number(gameAgg.best_score || 0),
+        avg_score: gameAgg.avg_score ? Math.round(Number(gameAgg.avg_score) * 10) / 10 : 0,
+        total_answers: totalAnswers,
+        correct_answers: correctAnswers,
+        accuracy_rate: totalAnswers > 0 ? Math.round((correctAnswers / totalAnswers) * 1000) / 10 : 0,
+        duel_total: duelTotal,
+        duel_correct: duelCorrect,
+        duel_accuracy_rate: duelTotal > 0 ? Math.round((duelCorrect / duelTotal) * 1000) / 10 : 0,
+        by_city,
+        by_difficulty,
+        recent_answers,
+      },
+    });
+  } catch (err) {
+    next(err);
   }
-
-  const by_difficulty = (['easy', 'medium', 'hard'] as const).map((d) => {
-    const stat = diffMap.get(d) || { total: 0, correct: 0 };
-    return {
-      difficulty: d,
-      total: stat.total,
-      correct: stat.correct,
-      accuracy_rate: stat.total > 0 ? Math.round((stat.correct / stat.total) * 1000) / 10 : 0,
-    };
-  });
-
-  const recentRows = db
-    .prepare(
-      `SELECT city_id, tile_name, question_prompt, difficulty, is_correct, is_duel, created_at
-       FROM answer_records
-       WHERE player_id = ?
-       ORDER BY created_at DESC, record_id DESC
-       LIMIT 15`,
-    )
-    .all(user.player_id) as Array<Record<string, unknown>>;
-
-  const recent_answers = recentRows.map((r) => {
-    const cid = Number(r.city_id ?? 0);
-    return {
-      city_id: cid,
-      city_name: roomManager.cities[cid]?.name || '臺北市',
-      tile_name: String(r.tile_name),
-      question_prompt: String(r.question_prompt),
-      difficulty: String(r.difficulty || 'medium'),
-      is_correct: Boolean(r.is_correct),
-      is_duel: Boolean(r.is_duel),
-      created_at: Number(r.created_at),
-    };
-  });
-
-  res.json({
-    ok: true,
-    stats: {
-      games_played: Number(gameAgg.games_played || 0),
-      wins: Number(gameAgg.wins || 0),
-      best_score: Number(gameAgg.best_score || 0),
-      avg_score: gameAgg.avg_score ? Math.round(Number(gameAgg.avg_score) * 10) / 10 : 0,
-      total_answers: totalAnswers,
-      correct_answers: correctAnswers,
-      accuracy_rate: totalAnswers > 0 ? Math.round((correctAnswers / totalAnswers) * 1000) / 10 : 0,
-      duel_total: duelTotal,
-      duel_correct: duelCorrect,
-      duel_accuracy_rate: duelTotal > 0 ? Math.round((duelCorrect / duelTotal) * 1000) / 10 : 0,
-      by_city,
-      by_difficulty,
-      recent_answers,
-    },
-  });
 });
 
 app.get('/api/config', (_req: Request, res: Response) => {
@@ -470,7 +489,7 @@ app.post('/api/questions/explanation', (req: Request, res: Response) => {
   });
 });
 
-app.post('/api/rooms', (req: Request, res: Response, next: NextFunction) => {
+app.post('/api/rooms', async (req: Request, res: Response, next: NextFunction) => {
   try {
     ensureBackgroundLoop();
     const data = req.body || {};
@@ -486,14 +505,14 @@ app.post('/api/rooms', (req: Request, res: Response, next: NextFunction) => {
       data.selected_character !== undefined && data.selected_character !== null
         ? Number(data.selected_character)
         : null;
-    const room = roomManager.createRoom(playerId, playerName, selectedCity, selectedCharacter);
+    const room = await roomManager.createRoom(playerId, playerName, selectedCity, selectedCharacter);
     res.status(201).json({ ok: true, room });
   } catch (err) {
     next(err);
   }
 });
 
-app.post('/api/rooms/join', (req: Request, res: Response, next: NextFunction) => {
+app.post('/api/rooms/join', async (req: Request, res: Response, next: NextFunction) => {
   try {
     ensureBackgroundLoop();
     const data = req.body || {};
@@ -507,7 +526,7 @@ app.post('/api/rooms/join', (req: Request, res: Response, next: NextFunction) =>
       res.status(400).json({ ok: false, error: '請輸入房號與玩家識別碼' });
       return;
     }
-    const room = roomManager.joinRoom(roomCode, playerId, playerName);
+    const room = await roomManager.joinRoom(roomCode, playerId, playerName);
     io.to(room.room_code).emit('room_state', room);
     res.json({ ok: true, room });
   } catch (err) {
@@ -515,16 +534,16 @@ app.post('/api/rooms/join', (req: Request, res: Response, next: NextFunction) =>
   }
 });
 
-app.get('/api/rooms/:roomCode', (req: Request, res: Response, next: NextFunction) => {
+app.get('/api/rooms/:roomCode', async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const room = roomManager.getRoomState(String(req.params.roomCode || ''));
+    const room = await roomManager.getRoomState(String(req.params.roomCode || ''));
     res.json({ ok: true, room });
   } catch (err) {
     next(err);
   }
 });
 
-app.post('/api/rooms/:roomCode/character', (req: Request, res: Response, next: NextFunction) => {
+app.post('/api/rooms/:roomCode/character', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const data = req.body || {};
     const playerId = resolveAuthorizedPlayerId(req, data.player_id);
@@ -533,7 +552,7 @@ app.post('/api/rooms/:roomCode/character', (req: Request, res: Response, next: N
       return;
     }
     const charId = Number(data.char_id);
-    const room = roomManager.selectCharacter(
+    const room = await roomManager.selectCharacter(
       String(req.params.roomCode || ''),
       playerId,
       charId,
@@ -545,12 +564,12 @@ app.post('/api/rooms/:roomCode/character', (req: Request, res: Response, next: N
   }
 });
 
-app.post('/api/rooms/:roomCode/ready', (req: Request, res: Response, next: NextFunction) => {
+app.post('/api/rooms/:roomCode/ready', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const data = req.body || {};
     const playerId = resolveAuthorizedPlayerId(req, data.player_id);
     const isReady = Boolean(data.is_ready ?? true);
-    const room = roomManager.setReady(String(req.params.roomCode || ''), playerId, isReady);
+    const room = await roomManager.setReady(String(req.params.roomCode || ''), playerId, isReady);
     io.to(room.room_code).emit('room_state', room);
     res.json({ ok: true, room });
   } catch (err) {
@@ -558,7 +577,7 @@ app.post('/api/rooms/:roomCode/ready', (req: Request, res: Response, next: NextF
   }
 });
 
-app.post('/api/rooms/:roomCode/city', (req: Request, res: Response, next: NextFunction) => {
+app.post('/api/rooms/:roomCode/city', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const data = req.body || {};
     const playerId = resolveAuthorizedPlayerId(req, data.player_id);
@@ -567,7 +586,7 @@ app.post('/api/rooms/:roomCode/city', (req: Request, res: Response, next: NextFu
       return;
     }
     const cityId = Number(data.city_id);
-    const room = roomManager.selectCity(String(req.params.roomCode || ''), playerId, cityId);
+    const room = await roomManager.selectCity(String(req.params.roomCode || ''), playerId, cityId);
     io.to(room.room_code).emit('room_state', room);
     res.json({ ok: true, room });
   } catch (err) {
@@ -575,11 +594,11 @@ app.post('/api/rooms/:roomCode/city', (req: Request, res: Response, next: NextFu
   }
 });
 
-app.post('/api/rooms/:roomCode/touch_invite', (req: Request, res: Response, next: NextFunction) => {
+app.post('/api/rooms/:roomCode/touch_invite', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const data = req.body || {};
     const playerId = resolveAuthorizedPlayerId(req, data.player_id);
-    const room = roomManager.touchInvite(String(req.params.roomCode || ''), playerId);
+    const room = await roomManager.touchInvite(String(req.params.roomCode || ''), playerId);
     io.to(room.room_code).emit('room_state', room);
     res.json({ ok: true, room });
   } catch (err) {
@@ -587,11 +606,11 @@ app.post('/api/rooms/:roomCode/touch_invite', (req: Request, res: Response, next
   }
 });
 
-app.post('/api/rooms/:roomCode/leave', (req: Request, res: Response, next: NextFunction) => {
+app.post('/api/rooms/:roomCode/leave', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const data = req.body || {};
     const playerId = resolveAuthorizedPlayerId(req, data.player_id);
-    const { room, notice } = roomManager.leaveRoom(String(req.params.roomCode || ''), playerId);
+    const { room, notice } = await roomManager.leaveRoom(String(req.params.roomCode || ''), playerId);
     if (room) {
       if (room.room_status === 'closed') {
         io.to(room.room_code).emit('room_closed', {
@@ -615,11 +634,11 @@ app.post('/api/rooms/:roomCode/leave', (req: Request, res: Response, next: NextF
   }
 });
 
-app.post('/api/rooms/:roomCode/start', (req: Request, res: Response, next: NextFunction) => {
+app.post('/api/rooms/:roomCode/start', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const data = req.body || {};
     const playerId = resolveAuthorizedPlayerId(req, data.player_id);
-    const { room, gameState } = roomManager.startGame(
+    const { room, gameState } = await roomManager.startGame(
       String(req.params.roomCode || ''),
       playerId,
     );
@@ -772,13 +791,13 @@ app.post('/api/games/:roomCode/card', (req: Request, res: Response, next: NextFu
   }
 });
 
-app.post('/api/games/:roomCode/rematch', (req: Request, res: Response, next: NextFunction) => {
+app.post('/api/games/:roomCode/rematch', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const data = req.body || {};
     const playerId = resolveAuthorizedPlayerId(req, data.player_id);
     const roomCode = String(req.params.roomCode || '');
     const result = gameEngine.rematch(roomCode, playerId);
-    const room = roomManager.getRoomState(roomCode);
+    const room = await roomManager.getRoomState(roomCode);
     io.to(room.room_code).emit('room_state', room);
     io.to(room.room_code).emit('game_rematch', { room });
     res.json({ ...result, room });
@@ -807,7 +826,7 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
 io.on('connection', (socket) => {
   ensureBackgroundLoop();
 
-  socket.on('join_room_channel', (data: { room_code?: string; player_id?: string } = {}) => {
+  socket.on('join_room_channel', async (data: { room_code?: string; player_id?: string } = {}) => {
     const roomCode = String(data.room_code || '')
       .trim()
       .toUpperCase();
@@ -817,8 +836,8 @@ io.on('connection', (socket) => {
     socket.join(roomCode);
     sidMap.set(socket.id, { roomCode, playerId });
     try {
-      const updated = roomManager.markPlayerOnline(roomCode, playerId);
-      const room = updated || roomManager.getRoomState(roomCode);
+      const updated = await roomManager.markPlayerOnline(roomCode, playerId);
+      const room = updated || (await roomManager.getRoomState(roomCode));
       socket.emit('room_state', room);
       socket.to(roomCode).emit('room_state', room);
       if (room.room_status === 'playing') {
@@ -832,6 +851,8 @@ io.on('connection', (socket) => {
     } catch (err) {
       if (err instanceof RoomError) {
         socket.emit('room_error', { error: err.message });
+      } else {
+        console.error('join_room_channel error:', err);
       }
     }
   });
@@ -846,19 +867,23 @@ io.on('connection', (socket) => {
     sidMap.delete(socket.id);
   });
 
-  socket.on('disconnect', () => {
+  socket.on('disconnect', async () => {
     const info = sidMap.get(socket.id);
     sidMap.delete(socket.id);
     if (!info) return;
-    const { room, notice } = roomManager.handleDisconnect(info.roomCode, info.playerId);
-    if (room) {
-      io.to(room.room_code).emit('room_state', room);
-      if (notice) {
-        io.to(room.room_code).emit('room_notice', {
-          room_code: room.room_code,
-          message: notice,
-        });
+    try {
+      const { room, notice } = await roomManager.handleDisconnect(info.roomCode, info.playerId);
+      if (room) {
+        io.to(room.room_code).emit('room_state', room);
+        if (notice) {
+          io.to(room.room_code).emit('room_notice', {
+            room_code: room.room_code,
+            message: notice,
+          });
+        }
       }
+    } catch (err) {
+      console.error('disconnect handler error:', err);
     }
   });
 });
@@ -868,3 +893,22 @@ httpServer.listen(port, '0.0.0.0', () => {
   ensureBackgroundLoop();
   console.log(`QuizGo server listening on http://0.0.0.0:${port}`);
 });
+
+// 收到關閉訊號（例如 App Service 重新啟動）時，先把背景寫入寫完再結束
+let shuttingDown = false;
+async function gracefulShutdown(signal: string): Promise<void> {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`收到 ${signal}，正在儲存資料並關閉伺服器…`);
+  const forceExit = setTimeout(() => process.exit(1), 10000);
+  forceExit.unref();
+  try {
+    io.close();
+    await closeDb();
+  } catch (err) {
+    console.error('關閉時發生錯誤：', err);
+  }
+  process.exit(0);
+}
+process.on('SIGTERM', () => void gracefulShutdown('SIGTERM'));
+process.on('SIGINT', () => void gracefulShutdown('SIGINT'));

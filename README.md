@@ -58,6 +58,36 @@ npm start
 
 ---
 
+## 三之一、部署到 Azure App Service + Azure SQL Database
+
+專案支援兩種資料庫，啟動時依環境變數自動選擇：
+
+| 環境變數 | 使用的資料庫 | 適用情境 |
+| :--- | :--- | :--- |
+| 有設定 `AZURE_SQL_CONNECTION_STRING` | Azure SQL Database | Azure App Service 等雲端平台 |
+| 沒有設定 | SQLite（`QUIZGO_SQLITE_PATH`） | 本機開發、`start_sqlite.bat` |
+
+兩種模式都會在第一次啟動時自動建立 8 張資料表，不需要手動執行 SQL。
+
+> App Service 的持久儲存是網路磁碟，SQLite 放在上面會有檔案鎖問題，所以部署到 App Service 時請使用 Azure SQL。
+
+**App Service 設定（Linux、Node 22 LTS、B1 以上）**
+
+1. 「設定」→「環境變數」新增：
+   - `AZURE_SQL_CONNECTION_STRING`：Azure SQL 資料庫「連接字串」頁面的 ADO.NET 字串（`{your_password}` 要換成真正的密碼）
+   - `QUIZGO_SECRET_KEY`：任意一串長亂碼（登入 token 簽章用）
+   - `SCM_DO_BUILD_DURING_DEPLOYMENT`：`true`（部署時自動執行 `npm install` 與 `npm run build`）
+2. 「設定」→「一般設定」：開啟 **Web 通訊端（WebSockets）** 與 **Always On**。
+3. Azure SQL 伺服器「網路」：勾選「允許 Azure 服務和資源存取此伺服器」。
+4. 啟動命令保持空白（會執行 `npm start`）。部署後開啟 `https://你的網址/health`，`db` 欄位應顯示 `mssql`。
+
+**實作說明**
+
+- `src/db.ts` 提供共用的非同步 `DbClient` 介面，SQL 一律以 `?` 為參數，Azure SQL 模式自動轉成 `@p0`、`@p1`…。
+- 所有資料庫操作經由 `runExclusive()` 依序執行，保留原本同步 SQLite 版本「一次只處理一個操作」的行為（單一伺服器執行個體）。
+- 遊戲引擎的狀態以記憶體快取為準，事件、作答、結算與狀態保存透過 `enqueueWrite()` 依序在背景寫入；伺服器啟動時以 `GameEngine.hydrate()` 從資料庫載入進行中的對局，收到 SIGTERM 時會先寫完佇列再關閉。
+- 只支援單一執行個體（不要把 App Service 擴展到 2 台以上），因為房間計時器與對局快取都在程序記憶體中。
+
 ## 四、自動化測試與檢查
 
 ```bash
