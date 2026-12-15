@@ -3870,8 +3870,10 @@
       return '<span class="tag-pill tag-cho" style="margin:0 0 0 6px">🟡 中等</span>';
     }
 
-    const DEFAULT_PUBLIC_API_BASE = '';
     const IS_STATIC_GITHUB_PAGES = /(?:^|\.)github\.io$/i.test(location.hostname);
+    const DEFAULT_PUBLIC_API_BASE = IS_STATIC_GITHUB_PAGES
+  ? 'https://quizgo-qiipppp-cxawbrbqbvhgedhc.eastasia-01.azurewebsites.net'
+  : '';
 
     function normalizeHttpOrigin(raw) {
       if (!raw) return '';
@@ -6913,8 +6915,11 @@
 
       const btnCopyInv = $('#btn-copy-invite');
       if (btnCopyInv) btnCopyInv.onclick = async () => {
-        const inviteBase = API_BASE || location.origin;
-        const url = `${inviteBase}/?room=${encodeURIComponent(mpRoom.room_code)}`;
+        const inviteUrl = new URL(
+        'https://tuki0527.github.io/QuizGo/templates/index.html'
+        );
+        inviteUrl.searchParams.set('room', mpRoom.room_code);
+        const url = inviteUrl.href;
         try { await navigator.clipboard.writeText(url); } catch (e) { }
         try { const res = await apiPost(`/api/rooms/${mpRoom.room_code}/touch_invite`, { player_id: myPlayerId }); mpRoom = res.room; } catch (e) { }
         btnCopyInv.textContent = '✅ 已複製連結';
