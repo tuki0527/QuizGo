@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### QuizGo V2.1 Phase 1
+
+#### Added
+- `scripts/phase1_security.mjs` 與 `npm run test:phase1`：新增隔離 SQLite 的 REST／Socket 授權、API URL resolver 及伺服器骰子正負向檢查。
+- `docs/v2.1/CHANGELOG.md`：記錄 Phase 1 安全與公平性實際變更。
+
+#### Changed
+- 多人 REST 身分改由 Bearer Token 推導；room/game read/action 檢查身份與房間 membership。
+- Socket.IO 驗證 handshake Token，訂閱前驗 membership，對 Token expiry disconnect；前端 Socket 攜帶登入 Token。
+- GitHub Pages 固定可信任 API，覆寫輸入限制在本機開發模式，顯示健康檢查狀態及 retry。
+- 多人 roll route 拒絕 `fixed_steps`；引擎 deterministic dice hook 僅明確 test mode 可用。
+- `AI_Work_Log/` 及 Phase 1 audit／test／known issues 記錄更新。
+
+#### Security / Known Issues
+- AUD-01–04 已完成隔離本機驗收；正式 Pages／Azure／部署及 Browser E2E 未測。
+- `npm audit` 兩項 High（`mssql`／`tedious`）仍為 release blocker，未執行 major upgrade。
+- 舊 `verify_all.ts` Live runner 的 SQLite `EBUSY` teardown 未修復，原因已定位，待 Phase 8。
+
 ### QuizGo V2.1 Phase 0
 
 #### Added

@@ -29,39 +29,39 @@
 
 ### AUD-01 — 多人 REST 身分可由請求者提供
 
-- **優先級／狀態：** P0／OPEN
+- **優先級／狀態：** P0／FIXED（Phase 1 本機驗收）
 - **證據：** [`server.ts`](../../server.ts#L174-L187) 在缺少 Bearer Token 時會採用本文 `player_id`；多個多人操作共用此 helper（[`server.ts`](../../server.ts#L546-L803)）。建房／加入亦在缺少或無效 Token 時退回本文 `player_id`／`player_name`（[`server.ts`](../../server.ts#L492-L535)）。房間與遊戲狀態 GET 未在路由處檢查成員資格（[`server.ts`](../../server.ts#L537-L542)、[`server.ts`](../../server.ts#L654-L660)）。個人 history/stats 路由則有 Bearer 驗證（[`server.ts`](../../server.ts#L249-L315)）。
 - **影響：** 呼叫端可能以客戶端指定的玩家識別值建立／加入房間或執行多人操作；未授權訪客亦可能取得不應公開的房間／遊戲狀態。
 - **本機驗證條件：** 使用獨立 SQLite 建立兩個測試帳號；以缺少、錯誤及有效 Token 分別呼叫多人操作及讀取路由，確認身份只由驗證後的 Token 推導，非成員讀取／操作遭拒。不得使用正式帳號。
-- **修正方向：** 將多人路由明確分類為公開或受保護；受保護路由強制驗證 Token、以伺服器身份取代 body `player_id`，並逐一檢查房間成員、房主權限及遊戲狀態。保留本機單人離線流程。
-- **驗收條件：** 匿名、無效 Token、非成員及越權操作分別取得適當 401／403；合法成員／房主仍可操作；玩家身份欄位竄改不影響伺服器身份；單人離線回歸通過。
+- **實際修正：** `server.ts` 對多人建房／加入／房間與遊戲讀取及操作強制有效 Bearer Token；建立／加入身份及顯示名稱由 Token 推導；room/game middleware 在進入路由前檢查成員資格；不符的 body `player_id` 回 403。離線單人仍由前端本地流程執行。
+- **驗收：** `npm run test:phase1` 隔離 SQLite 覆蓋 anonymous／invalid Token／冒名／非成員及合法註冊登入、建房、加入、開局和擲骰，10 個檢查組 PASS；單人離線流程未修改，但 browser E2E NOT_RUN。
 
 ### AUD-02 — Socket.IO handshake 與房間訂閱未先授權
 
-- **優先級／狀態：** P0／OPEN
+- **優先級／狀態：** P0／FIXED（Phase 1 本機驗收）
 - **證據：** Socket.IO 初始化只見 CORS／`allowRequest` 設定，未見 handshake 身分驗證 middleware（[`server.ts`](../../server.ts#L65-L97)）。`join_room_channel` 以事件資料取得房間及玩家資訊並加入 channel，成員狀態處理在加入後（[`server.ts`](../../server.ts#L829-L858)）；disconnect 依 `sidMap` 記錄處理（[`server.ts`](../../server.ts#L860-L883)）。
 - **影響：** 未驗證或非房間成員的 Socket 可能加入房間廣播；CORS／Origin 檢查不能取代身分與成員授權。重複訂閱及切換房間也可能留下舊 channel。
 - **本機驗證條件：** 只在本機 Socket.IO 測試伺服器以匿名、非成員及合法成員連線／訂閱，確認未授權連線不能讀取房間事件；測試切換房間時舊 channel 立即清除。
-- **修正方向：** 在 handshake 驗證短期 session Token；每次訂閱先檢查身份與成員資格，再加入 channel；明確處理登出、Token 過期、重連及離房，切換時先離開舊 channel。Origin 僅作瀏覽器政策，不作授權。
-- **驗收條件：** 匿名／過期／非成員訂閱被拒；合法成員重連後僅收到當前房間事件；離房及切房不再收到舊房間廣播。
+- **實際修正：** Socket.IO handshake middleware 驗 Bearer/auth Token 並將驗證身份置於 socket data；每個事件重驗 Token；join 在 membership 驗證後才更新在線狀態並加入頻道；拒絕冒用玩家 ID；切換前退出舊頻道；leave 僅允許離開目前綁定頻道。前端 handshake 附記憶體 Token，登出／Token 改變時關閉舊 Socket。
+- **驗收：** `npm run test:phase1` 證實匿名握手遭拒、合法成員訂閱、非成員訂閱及聲稱不同玩家 ID 均被拒；驗證為本機 WebSocket 測試，Browser 多分頁／Token 到期後重新連線仍 NOT_RUN（Phase 4）。
 
 ### AUD-03 — GitHub Pages 正式 API 位址可被覆蓋
 
-- **優先級／狀態：** P0／OPEN
+- **優先級／狀態：** P0／FIXED（Phase 1 本機驗收）
 - **證據：** API resolver 在固定正式 API 前接受 query 參數及 `window.QUIZGO_API_BASE`（[`templates/index.html`](../../templates/index.html#L3873-L3905)）；正式頁面另有更換伺服器入口（[`templates/index.html`](../../templates/index.html#L6413-L6425)、[`templates/index.html`](../../templates/index.html#L6436-L6454)）。登入等 API 請求使用該 resolver（[`templates/index.html`](../../templates/index.html#L6564-L6577)）。
 - **影響：** 正式頁面可能將帳號憑證及 API 請求導向非預期伺服器。
 - **本機驗證條件：** 在本機前端測試環境以不同 query／window 值檢查正式 Pages 模式仍選用固定可信 API；不得提交真實憑證，也不得對正式站測試。
-- **修正方向：** 正式 GitHub Pages 固定可信任 API，移除 query、localStorage、window 及 UI 的自訂覆蓋；只有明確本機開發模式可指定後端。同源本機與正式 Azure 入口維持原有用途。
-- **驗收條件：** 正式模式下各種客戶端覆蓋均無效；本機開發模式可明確設定；登入資料只送至設定的可信任 API。
+- **實際修正：** GitHub Pages hostname 優先回傳固定正式 API，完全忽略 query、window 與 localStorage 覆寫；自訂端點輸入／連線按鈕只在 `localhost`、`127.0.0.1` 或 `file:` 顯示；其他 hosted origin 使用同源。移除公開正式 API URL 及「更換」入口，新增 health 狀態與重新檢查。
+- **驗收：** resolver 測試對 Pages 注入 query/window/localStorage 假端點仍選固定 API；本機 query override 可用、其他 hosted origin 忽略覆寫；均由 `npm run test:phase1` PASS。未連正式服務。
 
 ### AUD-04 — 擲骰路由接受客戶端指定結果
 
-- **優先級／狀態：** P0／OPEN
+- **優先級／狀態：** P0／FIXED（Phase 1 本機驗收）
 - **證據：** roll 路由讀取 `fixed_steps` 並傳入遊戲引擎（[`server.ts`](../../server.ts#L663-L669)）；引擎在提供該值時採用固定步數（[`src/gameEngine.ts`](../../src/gameEngine.ts#L599-L610)），未見 production-only guard。
 - **影響：** 多人遊戲的移動結果可能由客戶端控制，破壞競賽公平性。
 - **本機驗證條件：** 對隔離測試伺服器傳入任何測試用結果欄位，確認正式模式忽略或拒絕該欄位，並由伺服器產生結果；不要在正式服務嘗試。
-- **修正方向：** 移除正式 API 的客戶端固定結果入口；若既有測試需固定結果，僅允許明確本機測試模式並在啟動時拒絕 production 設定。
-- **驗收條件：** production 路由不接受客戶端結果；測試模式明確隔離；原有單機與多人擲骰功能通過回歸。
+- **實際修正：** REST roll 路由只呼叫無固定值的 `rollDice`；若 request body 含 `fixed_steps` 明確回 400。引擎固定骰 hook 僅 `NODE_ENV=test` 且 `QUIZGO_ENABLE_TEST_DICE=1` 時啟用，一般本機與 production 均不啟用。
+- **驗收：** 本機隔離 API 對固定骰欄位回 400，合法玩家無該欄位仍取得 1–6 的伺服器骰值；既有 deterministic unit matrix 以 test 專用旗標通過。不得視為正式環境測試。
 
 ### AUD-05 — 新註冊密碼下限弱且未見登入限流
 
@@ -129,10 +129,10 @@
 ### AUD-12 — `mssql` 依賴存在 high audit findings
 
 - **優先級／狀態：** P1／OPEN
-- **證據：** 本機 `npm audit --json` 回報 2 個 high，涉及 `mssql` 直接依賴及 `tedious` 傳遞依賴；當時解析版本為 `mssql@11.0.3`、`tedious@18.6.2`。audit 提供的修正為 `mssql@12.8.4`，屬 major upgrade。依賴宣告見 [`package.json`](../../package.json)，鎖定版本見 [`package-lock.json`](../../package-lock.json)。
+- **證據：** 本機 `npm audit --json` 回報 `mssql` direct high（受影響範圍 `0.5.4–12.6.0`）及 `tedious` transitive high（`<=20.4.0`）；目前 lock 解析版本為 `mssql@11.0.3`、`tedious@18.6.2`。兩項 package finding 來自同一個 GHSA-2mw9-3rwf-qwcg 經依賴樹呈現。最初 Phase 0 audit 建議 `mssql@12.8.4`；Phase 1 重查目前建議 `mssql@12.8.5`，均屬 major upgrade。依賴宣告見 [`package.json`](../../package.json)，鎖定版本見 [`package-lock.json`](../../package-lock.json)。
 - **影響：** 生產 SQL Server adapter 的依賴樹含 npm audit 標示的高風險弱點；major upgrade 可能造成相容性回歸。
 - **本機驗證條件：** 升級後只在隔離環境執行 `npm ci`、build、audit、SQLite 回歸及 MSSQL mock／本機專用整合；不以正式連線驗證。
-- **修正方向：** Phase 6 評估支援的已修補版本（audit 當時建議 `12.8.4`），逐項確認連線、交易、參數、identity 與 schema 行為；不以 `npm audit fix --force` 取代相容性評估。
+- **修正方向：** Phase 6 評估支援的已修補版本（Phase 1 重查 audit 建議 `mssql@12.8.5`，修補 Tedious 版本為 `20.4.1`），逐項確認連線、交易、參數、identity 與 schema 行為；不以 `npm audit fix --force` 取代相容性評估。
 - **驗收條件：** 依賴解析至已修補版本，audit 對該 advisory 無 high；Node 22 build 與資料層測試通過，lockfile 可由 `npm ci` 重現。
 
 ### AUD-13 — MSSQL adapter 缺少專案內可重現測試

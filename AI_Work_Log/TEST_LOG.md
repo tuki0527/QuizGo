@@ -56,3 +56,19 @@
 - Browser E2E／截圖：NOT_RUN。
 - 結果：Phase 0 基線已取得；audit 與 runner failure 需在後續 Phase 處理；不是 V2.1 功能通過結論。
 - 詳細指令、錯誤與結果：`WORK_LOG.md`、`docs/v2.1/TEST_REPORT.md`。
+
+## T-20261216-V21-P1 — Phase 1 安全與公平性隔離驗證
+
+- 結果記錄時間：2026-12-16 20:11:23 +08:00；最終 Build／Lint／Security suite 為本紀錄更新前剛完成。
+- 測試環境：Windows 10 Home、Node.js v22.17.0；唯一暫存 SQLite、隨機簽章 key、本機測試 port。
+- 安全界線：未連正式 API、Azure SQL／其他正式 DB；未使用真實會員資料或正式憑證。
+- Build：`npm run build` PASS。
+- Lint：`npm run lint` PASS（`tsc --noEmit`）。
+- 專用 Phase 1 測試：`npm run test:phase1` PASS，10/10 檢查組；包括本機 health、註冊／登入、anonymous／invalid token／冒名、room/game member read/action authorization、Socket 未驗證／合法成員／非成員／冒名、固定骰 400、伺服器骰 1–6、Pages query/window/localStorage 覆寫不生效、本機 API override 可用及其他 hosted origin 使用同源。
+- Legacy unit regression：隔離 temp SQLite 執行 `node node_modules/tsx/dist/cli.mjs scripts/verify_all.ts`，`SKIP_SERVER_TESTS=1`、`NODE_ENV=test`、`QUIZGO_ENABLE_TEST_DICE=1`；unit／matrix 三主要區塊 PASS，exit 0；Live server 子套件 NOT_RUN。
+- 舊 Live integration：NOT_RUN；既有 client 未提供 Bearer API／Socket handshake token，需更新 client 後再跑。
+- `npm audit`：FAIL，2 High package findings（`mssql@11.0.3` direct／`tedious@18.6.2` transitive，均關聯 GHSA-2mw9-3rwf-qwcg）；影響 `tedious <=20.4.0`，patch `20.4.1`。Phase 0 當時建議 `mssql@12.8.4`；Phase 1 重查建議 `12.8.5` major；未自動修復。
+- Windows EBUSY：舊 regression runner `finally` 直接 unlink SQLite 主檔/WAL/SHM，未呼叫 `closeDb()`；已定位程式碼風險，舊 runner 本身未修復，Phase 8 追蹤。Phase 1 runner teardown 會等 Socket close 與 server graceful shutdown，最終清理通過。
+- Browser E2E／截圖、MSSQL adapter／Mock、Azure SQL、正式 API／部署：NOT_RUN；未進行正式環境測試。
+- 中途失敗：Phase 1 runner 初次清理遇 EBUSY，resolver extractor 曾錯取程式區段；兩者修正後完整 rerun PASS，詳見 `WORK_LOG.md`。
+- 結果：Phase 1 功能相關 build、lint、專用 security tests 及既有 unit regression PASS；High dependency audit 仍為 release blocker，正式環境／瀏覽器與舊 Live suite 未驗證。

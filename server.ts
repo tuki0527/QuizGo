@@ -95,6 +95,32 @@ const io = new SocketIOServer(httpServer, {
   },
 });
 
+io.use((socket, next) => {
+  const authValue = socket.handshake.auth?.token;
+  const header = socket.handshake.headers.authorization || '';
+  const headerMatch = /^Bearer\s+(.+)$/i.exec(header);
+  const token =
+    typeof authValue === 'string' && authValue.trim()
+      ? authValue.trim()
+      : headerMatch?.[1]?.trim() || '';
+  const user = token ? verifyToken(token) : null;
+  if (!user) {
+    next(new Error('請先登入後再連線多人遊戲'));
+    return;
+  }
+  socket.data.authUser = user;
+  socket.data.authToken = token;
+  const tokenPayload = JSON.parse(
+    Buffer.from(token.split('.')[0], 'base64url').toString('utf-8'),
+  ) as { exp: number };
+  socket.data.authExpiryTimer = setTimeout(
+    () => socket.disconnect(true),
+    Math.max(0, tokenPayload.exp * 1000 - Date.now()),
+  );
+  socket.data.authExpiryTimer.unref();
+  next();
+});
+
 app.use((_req: Request, res: Response, next: NextFunction) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
@@ -171,20 +197,42 @@ function currentUserFromHeader(req: Request): AuthUser | null {
   return null;
 }
 
-function resolveAuthorizedPlayerId(req: Request, rawBodyPlayerId: unknown): string {
+function requireAuthenticatedUser(req: Request, rawBodyPlayerId?: unknown): AuthUser {
   const authHeader = req.headers.authorization || '';
   const bodyPid = String(rawBodyPlayerId || '').trim();
-  if (authHeader.startsWith('Bearer ')) {
-    const authUser = verifyToken(authHeader.slice(7).trim());
-    if (!authUser) {
-      throw new AuthError('登入已過期或權杖無效，請重新登入', 401);
-    }
-    if (bodyPid && bodyPid !== authUser.player_id) {
-      throw new AuthError('玩家識別碼與登入帳號不符', 403);
-    }
-    return authUser.player_id;
+  const match = /^Bearer\s+(.+)$/i.exec(authHeader);
+  if (!match) {
+    throw new AuthError('請先登入後再進行多人遊戲操作', 401);
   }
-  return bodyPid;
+  const authUser = verifyToken(match[1].trim());
+  if (!authUser) {
+    throw new AuthError('登入已過期或權杖無效，請重新登入', 401);
+  }
+  if (bodyPid && bodyPid !== authUser.player_id) {
+    throw new AuthError('玩家識別碼與登入帳號不符', 403);
+  }
+  return authUser;
+}
+
+async function requireRoomMember(roomCode: string, playerId: string): Promise<void> {
+  const room = await roomManager.getRoomState(roomCode);
+  if (!room.players.some((player) => player.player_id === playerId)) {
+    throw new AuthError('你不是此房間的成員', 403);
+  }
+}
+
+async function requireRoomPlayer(
+  req: Request,
+  roomCode: string,
+  rawBodyPlayerId?: unknown,
+): Promise<string> {
+  const user = requireAuthenticatedUser(req, rawBodyPlayerId);
+  await requireRoomMember(roomCode, user.player_id);
+  return user.player_id;
+}
+
+function resolveAuthorizedPlayerId(req: Request, rawBodyPlayerId: unknown): string {
+  return requireAuthenticatedUser(req, rawBodyPlayerId).player_id;
 }
 
 const INDEX_HTML_PATH = path.join(process.cwd(), 'templates', 'index.html');
@@ -493,19 +541,18 @@ app.post('/api/rooms', async (req: Request, res: Response, next: NextFunction) =
   try {
     ensureBackgroundLoop();
     const data = req.body || {};
-    const authUser = currentUserFromHeader(req);
-    const playerId = authUser ? authUser.player_id : String(data.player_id || '').trim();
-    const playerName = authUser ? authUser.nickname : String(data.player_name || '').trim();
-    if (!playerId) {
-      res.status(400).json({ ok: false, error: '缺少 player_id' });
-      return;
-    }
+    const authUser = requireAuthenticatedUser(req, data.player_id);
     const selectedCity = Number(data.selected_city ?? 0);
     const selectedCharacter =
       data.selected_character !== undefined && data.selected_character !== null
         ? Number(data.selected_character)
         : null;
-    const room = await roomManager.createRoom(playerId, playerName, selectedCity, selectedCharacter);
+    const room = await roomManager.createRoom(
+      authUser.player_id,
+      authUser.nickname,
+      selectedCity,
+      selectedCharacter,
+    );
     res.status(201).json({ ok: true, room });
   } catch (err) {
     next(err);
@@ -516,17 +563,15 @@ app.post('/api/rooms/join', async (req: Request, res: Response, next: NextFuncti
   try {
     ensureBackgroundLoop();
     const data = req.body || {};
+    const authUser = requireAuthenticatedUser(req, data.player_id);
     const roomCode = String(data.room_code || '')
       .trim()
       .toUpperCase();
-    const authUser = currentUserFromHeader(req);
-    const playerId = authUser ? authUser.player_id : String(data.player_id || '').trim();
-    const playerName = authUser ? authUser.nickname : String(data.player_name || '').trim();
-    if (!roomCode || !playerId) {
-      res.status(400).json({ ok: false, error: '請輸入房號與玩家識別碼' });
+    if (!roomCode) {
+      res.status(400).json({ ok: false, error: '請輸入房號' });
       return;
     }
-    const room = await roomManager.joinRoom(roomCode, playerId, playerName);
+    const room = await roomManager.joinRoom(roomCode, authUser.player_id, authUser.nickname);
     io.to(room.room_code).emit('room_state', room);
     res.json({ ok: true, room });
   } catch (err) {
@@ -534,9 +579,26 @@ app.post('/api/rooms/join', async (req: Request, res: Response, next: NextFuncti
   }
 });
 
+app.use('/api/rooms/:roomCode', (req: Request, _res: Response, next: NextFunction) => {
+  const data = req.body || {};
+  void requireRoomPlayer(req, String(req.params.roomCode || ''), data.player_id).then(
+    () => next(),
+    next,
+  );
+});
+
+app.use('/api/games/:roomCode', (req: Request, _res: Response, next: NextFunction) => {
+  const data = req.body || {};
+  void requireRoomPlayer(req, String(req.params.roomCode || ''), data.player_id).then(
+    () => next(),
+    next,
+  );
+});
+
 app.get('/api/rooms/:roomCode', async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const room = await roomManager.getRoomState(String(req.params.roomCode || ''));
+    const roomCode = String(req.params.roomCode || '');
+    const room = await roomManager.getRoomState(roomCode);
     res.json({ ok: true, room });
   } catch (err) {
     next(err);
@@ -546,17 +608,14 @@ app.get('/api/rooms/:roomCode', async (req: Request, res: Response, next: NextFu
 app.post('/api/rooms/:roomCode/character', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const data = req.body || {};
+    const roomCode = String(req.params.roomCode || '');
     const playerId = resolveAuthorizedPlayerId(req, data.player_id);
     if (data.char_id === undefined || data.char_id === null) {
       res.status(400).json({ ok: false, error: '缺少角色編號' });
       return;
     }
     const charId = Number(data.char_id);
-    const room = await roomManager.selectCharacter(
-      String(req.params.roomCode || ''),
-      playerId,
-      charId,
-    );
+    const room = await roomManager.selectCharacter(roomCode, playerId, charId);
     io.to(room.room_code).emit('room_state', room);
     res.json({ ok: true, room });
   } catch (err) {
@@ -663,9 +722,11 @@ app.get('/api/games/:roomCode', (req: Request, res: Response, next: NextFunction
 app.post('/api/games/:roomCode/roll', (req: Request, res: Response, next: NextFunction) => {
   try {
     const data = req.body || {};
+    if (Object.prototype.hasOwnProperty.call(data, 'fixed_steps')) {
+      throw new GameError('骰子結果由伺服器決定，不接受客戶端指定', 400);
+    }
     const playerId = resolveAuthorizedPlayerId(req, data.player_id);
-    const fixedSteps = data.fixed_steps;
-    const game = gameEngine.rollDice(String(req.params.roomCode || ''), playerId, fixedSteps);
+    const game = gameEngine.rollDice(String(req.params.roomCode || ''), playerId);
     io.to(game.room_code).emit('game_state', game);
     res.json({ ok: true, game });
   } catch (err) {
@@ -825,49 +886,102 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
 
 io.on('connection', (socket) => {
   ensureBackgroundLoop();
+  socket.use((_packet, next) => {
+    if (!verifyToken(String(socket.data.authToken || ''))) {
+      next(new Error('登入已過期，請重新連線'));
+      socket.disconnect(true);
+      return;
+    }
+    next();
+  });
 
-  socket.on('join_room_channel', async (data: { room_code?: string; player_id?: string } = {}) => {
-    const roomCode = String(data.room_code || '')
-      .trim()
-      .toUpperCase();
-    const playerId = String(data.player_id || '').trim();
-    if (!roomCode || !playerId) return;
-
-    socket.join(roomCode);
-    sidMap.set(socket.id, { roomCode, playerId });
-    try {
-      const updated = await roomManager.markPlayerOnline(roomCode, playerId);
-      const room = updated || (await roomManager.getRoomState(roomCode));
-      socket.emit('room_state', room);
-      socket.to(roomCode).emit('room_state', room);
-      if (room.room_status === 'playing') {
-        try {
-          const game = gameEngine.getPublicState(roomCode);
-          socket.emit('game_state', game);
-        } catch {
-          // ignore if no game yet
+  socket.on(
+    'join_room_channel',
+    async (data: { room_code?: string; player_id?: string } = {}) => {
+      const roomCode = String(data.room_code || '')
+        .trim()
+        .toUpperCase();
+      const user = verifyToken(String(socket.data.authToken || ''));
+      if (!user) {
+        socket.disconnect(true);
+        return;
+      }
+      if (data.player_id && data.player_id !== user.player_id) {
+        socket.emit('room_error', { error: '玩家識別碼與登入帳號不符' });
+        return;
+      }
+      if (!roomCode) {
+        socket.emit('room_error', { error: '請提供有效房號' });
+        return;
+      }
+      try {
+        const requestedRoom = await roomManager.getRoomState(roomCode);
+        if (!requestedRoom.players.some((player) => player.player_id === user.player_id)) {
+          throw new AuthError('你不是此房間的成員', 403);
+        }
+        const previous = sidMap.get(socket.id);
+        if (previous && previous.roomCode !== roomCode) {
+          socket.leave(previous.roomCode);
+          sidMap.delete(socket.id);
+          const { room: previousRoom, notice } = await roomManager.handleDisconnect(
+            previous.roomCode,
+            previous.playerId,
+          );
+          if (previousRoom) {
+            io.to(previousRoom.room_code).emit('room_state', previousRoom);
+            if (notice) {
+              io.to(previousRoom.room_code).emit('room_notice', {
+                room_code: previousRoom.room_code,
+                message: notice,
+              });
+            }
+          }
+        }
+        const updated = await roomManager.markPlayerOnline(roomCode, user.player_id);
+        if (!updated) throw new RoomError('找不到指定房間', 404);
+        socket.join(roomCode);
+        sidMap.set(socket.id, { roomCode, playerId: user.player_id });
+        socket.emit('room_state', updated);
+        socket.to(roomCode).emit('room_state', updated);
+        if (updated.room_status === 'playing') {
+          try {
+            const game = gameEngine.getPublicState(roomCode);
+            socket.emit('game_state', game);
+          } catch {
+            // The game can be absent while the room is transitioning to playing.
+          }
+        }
+      } catch (err) {
+        if (err instanceof RoomError || err instanceof AuthError) {
+          socket.emit('room_error', { error: err.message });
+        } else {
+          console.error('join_room_channel error:', err);
         }
       }
-    } catch (err) {
-      if (err instanceof RoomError) {
-        socket.emit('room_error', { error: err.message });
-      } else {
-        console.error('join_room_channel error:', err);
-      }
-    }
-  });
+    },
+  );
 
   socket.on('leave_room_channel', (data: { room_code?: string } = {}) => {
     const roomCode = String(data.room_code || '')
       .trim()
       .toUpperCase();
-    if (roomCode) {
-      socket.leave(roomCode);
+    const info = sidMap.get(socket.id);
+    if (!info) return;
+    const user = verifyToken(String(socket.data.authToken || ''));
+    if (!user || user.player_id !== info.playerId) {
+      socket.disconnect(true);
+      return;
     }
+    if (roomCode && roomCode !== info.roomCode) {
+      socket.emit('room_error', { error: '無權離開此房間頻道' });
+      return;
+    }
+    socket.leave(info.roomCode);
     sidMap.delete(socket.id);
   });
 
   socket.on('disconnect', async () => {
+    clearTimeout(socket.data.authExpiryTimer);
     const info = sidMap.get(socket.id);
     sidMap.delete(socket.id);
     if (!info) return;

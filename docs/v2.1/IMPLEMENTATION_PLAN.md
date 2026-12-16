@@ -1,12 +1,12 @@
 # QuizGo V2.1 — Phase 1–9 實作計畫
 
-本計畫依 Phase 0 程式碼證據及使用者提供的 V2.1 規格制定。每 Phase 先完成該階段測試，再 build／回歸、更新 `AI_Work_Log/` 及本文件相關成果，最後在開發分支建立本機 commit。不得 Push、Merge main、正式部署或連正式資料庫。Phase 0 尚待人工驗收；確認前不開始 Phase 1。
+本計畫依 Phase 0 程式碼證據及使用者提供的 V2.1 規格制定。每 Phase 先完成該階段測試，再 build／回歸、更新 `AI_Work_Log/` 及本文件相關成果，最後在開發分支建立本機 commit。不得 Push、Merge main、正式部署或連正式資料庫。Phase 0 已獲使用者有條件驗收並授權 Phase 1；Phase 1 完成後停在人工驗收點，不自行開始 Phase 2。
 
 ## 順序與依賴
 
 | 順序 | 階段 | 核心交付 | 依賴 |
 |---|---|---|---|
-| 1 | Phase 1 — 資安與遊戲公平性 | 正式 API 固定、多人 REST／Socket 授權、伺服器端骰子與遊戲結果 | Phase 0 驗收 |
+| 1 | Phase 1 — 資安與遊戲公平性 | 正式 API 固定、多人 REST／Socket 授權、伺服器端骰子與遊戲結果 | Phase 0 驗收；完成後等待人工驗收 |
 | 2 | Phase 2 — 帳號與表單 | 帳號政策、表單防呆、限流、Token/session 決策 | Phase 1 身分模型 |
 | 3 | Phase 3 — 多人房間 | 狀態機、授權及競態防護、離線開始限制 | Phase 1、Phase 2 |
 | 4 | Phase 4 — 斷線與恢復 | 連線狀態、Socket 重訂閱、遊戲 hydrate 與計時器恢復 | Phase 1–3 |
@@ -25,6 +25,7 @@ Phase 6 的資料層安全更新可在 Phase 1–5 期間先做相容性 spike�
 - **風險：** 舊客戶端以 `player_id` 呼叫 API；單人離線和正式 API resolver 共用前端程式；Socket 重連可能受新授權流程影響。
 - **驗收：** 缺少／無效／非成員 Token 得到 401／403；合法玩家與房主仍正常；URL 覆蓋無效；正式骰子不接受客戶端指定結果；未授權 Socket 不訂閱；離線單人回歸通過。
 - **阻礙／決策：** 規格要求多人保護路由驗證 Token；需明確區分本機單人離線與多人伺服器操作，不將匿名 multiplayer fallback 保留成授權旁路。
+- **實際執行狀態：** `server.ts` REST/Socket 認證與 membership guard、Token 到期 disconnect、Pages resolver／health UI、server-owned dice 已實作；`scripts/phase1_security.mjs` 十組隔離檢查及 legacy unit regression 通過；build/lint 通過。AUD-12 high dependency findings 未改，屬後續 release blocker；AUD-16 舊 Live runner teardown 及其 auth client 相容性留待 Phase 8。完整結果見 [`TEST_REPORT.md`](./TEST_REPORT.md)。
 
 ## Phase 2 — 帳號與表單（P0/P1）
 
@@ -62,7 +63,7 @@ Phase 6 的資料層安全更新可在 Phase 1–5 期間先做相容性 spike�
 
 - **工作：** 區分 SQLite／MSSQL 行為與交易；檢查參數化、NULL、identity、日期、大小寫、長度及 unique；關鍵寫入可靠完成後才成功回應；有限重試、錯誤可見、佇列監控及 graceful shutdown；評估 Basic 5 DTU 負載；建立需用 schema 變更的 migration；更新存在 high audit findings 的 `mssql` 依賴並驗證相容性。
 - **依賴：** Phase 0 DB audit、Phase 3–5 的遊戲狀態契約。依賴升級可先建立獨立分支內測試變更，但需通過 Phase 6 gate 才算完成。
-- **風險：** audit 建議 `mssql@12.8.4` 為 major upgrade；Azure SQL 未授權測試。不可把 mock 當真實 SQL 測試，也不可對正式 DB 執行 migration。
+- **風險：** Phase 0 audit 曾建議 `mssql@12.8.4`；Phase 1 重查建議 `mssql@12.8.5`，均為 major upgrade；Tedious 修補版為 `20.4.1`。Azure SQL 未授權測試。不可把 mock 當真實 SQL 測試，也不可對正式 DB 執行 migration。
 - **驗收：** SQLite 真實交易／rollback／持久化／注入失敗及重啟恢復；MSSQL Mock 與可選本機 SQL 整合分開報告；更新依賴後 Node 22 build、audit、`npm ci` 與 adapter 行為通過；critical write 不產生重複效果。
 - **阻礙／決策：** 本機目前有 SQL Server Express，但應用程式未設定隔離測試 DB／登入；需先建立安全 fixture／mock，不能借用正式 Azure 憑證。任何正式 migration 需另取得明確授權。
 

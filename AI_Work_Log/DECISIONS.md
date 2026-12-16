@@ -126,3 +126,37 @@
 - **決定：** 僅執行唯讀版本與資料庫識別查詢；不建立／變更／刪除 DB，不改登入設定；MSSQL adapter 整合標記 NOT_RUN。
 - **理由／影響：** 避免未經確認觸碰既有本機 DB；後續 Phase 6 需先建立可重現隔離 fixture。Azure SQL 永不作 Phase 0 測試目標。
 - **狀態：** 已執行唯讀檢查；無 DB 副作用。
+
+## V2.1 Phase 1 決策
+
+### D-20261216-V21-01：線上多人房間操作一律由有效 Bearer Token 識別玩家
+
+- **日期：** 2026-12-16
+- **背景：** Phase 0 發現多人 REST 路由可退回 request-body `player_id`；部分 room/game read 未驗 membership；Socket 使用客戶端提供 player ID。
+- **決定：** 建立房間、加入、房間／遊戲讀取及所有多人狀態變更均要求有效 Token；身份只採 token subject；若 body 仍提供不同 `player_id`，明確回 403；讀取／操作先驗房間 membership。登記／登入、health、靜態設定及既有公開題庫 metadata 按其功能維持公開。單人離線不需呼叫受保護多人 API。
+- **理由／影響：** 防止匿名玩家、身份冒用及非成員讀取／操作；前端需登入後才能建房／加入，單人離線流程仍獨立運作。
+- **狀態：** 已實作；隔離安全測試及基本合法多人流程通過；待使用者 Phase 1 人工驗收。
+
+### D-20261216-V21-02：Socket.IO 先驗 handshake Token，訂閱身份取自 socket session
+
+- **日期：** 2026-12-16
+- **背景：** Origin／CORS 不構成身份授權，且舊 join event 接受任意 room/player ID 並先 join 再檢查。
+- **決定：** 用 Socket.IO `io.use` 驗證 handshake Bearer／auth Token；`join_room_channel` 只接受房間碼，玩家身份取自已驗證 socket data；先檢查 room membership，再更新在線狀態與加入 channel；拒絕錯誤 player claim，房間切換先離開舊 channel。
+- **理由／影響：** room/game 廣播只有已驗證成員可訂閱；前端 handshake 需附目前記憶體 Token。
+- **狀態：** 已實作；含 Token expiry disconnect；隔離 Socket 認證／membership 檢查通過；瀏覽器多分頁重連留待 Phase 4。
+
+### D-20261216-V21-03：生產骰子端點拒絕固定結果，確定性骰子只限明確本機測試
+
+- **日期：** 2026-12-16
+- **背景：** REST roll 接受 `fixed_steps` 並傳入 engine，舊 regression 測試仰賴內部固定骰值。
+- **決定：** 外部 API 出現 `fixed_steps` 一律 400，不由 body 決定骰子；Engine deterministic hook 只有 `NODE_ENV=test` 且 `QUIZGO_ENABLE_TEST_DICE=1` 才可使用，測試 runner 明確設此 flag。生產／一般本機 server 不開啟。
+- **理由／影響：** 保留既有確定性 unit coverage，同時不允許 REST 客戶端選骰；不得於正式部署設定測試旗標。
+- **狀態：** 已實作；固定骰欄位拒絕、伺服器隨機擲骰及 test-only 引擎 hook 驗證通過。
+
+### D-20261216-V21-04：GitHub Pages 固定可信任 API，覆蓋設定只在本機開發模式生效
+
+- **日期：** 2026-12-16
+- **背景：** Phase 0 發現 query/window/localStorage 可覆蓋正式 Pages API。
+- **決定：** Pages 主機一律優先固定 API，忽略 query、window 及 localStorage；自訂 API 只允許 localhost／127.0.0.1／file 本機開發入口；其他 hosted origin 使用同源。
+- **理由／影響：** 防止正式頁面將登入請求送至攻擊者提供之 origin，同時保留明確本機測試能力。
+- **狀態：** 已實作；實際前端 resolver 單元情境驗證 Pages 忽略 query/window/localStorage，本機開發 override 保留；未連正式 Pages／API。

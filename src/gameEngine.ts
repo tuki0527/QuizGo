@@ -604,6 +604,8 @@ export class GameEngine {
     }
 
     const validFixed =
+      process.env.NODE_ENV === 'test' &&
+      process.env.QUIZGO_ENABLE_TEST_DICE === '1' &&
       fixedSteps !== undefined &&
       fixedSteps !== null &&
       [1, 2, 3, 4, 5, 6].includes(Number(fixedSteps));

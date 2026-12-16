@@ -25,10 +25,10 @@
 
 | Audit ID | 優先級 | 狀態 | 摘要 | 預定階段 |
 |---|---|---|---|---|
-| AUD-01 | P0 | OPEN／release blocker | 多人 REST 身分可來自 request body；部分讀取路由未驗成員資格。 | Phase 1 |
-| AUD-02 | P0 | OPEN／release blocker | Socket handshake／房間訂閱未先完成身分與成員授權。 | Phase 1 |
-| AUD-03 | P0 | OPEN／release blocker | GitHub Pages 正式 API URL 可由 query／window 設定覆蓋。 | Phase 1 |
-| AUD-04 | P0 | OPEN／release blocker | 擲骰路由接受客戶端指定結果，未見 production guard。 | Phase 1 |
+| AUD-01 | P0 | FIXED（隔離驗收 PASS） | 多人 REST 身分由 Token 推導，room/game 路由驗證會員。 | Phase 1 |
+| AUD-02 | P0 | FIXED（隔離驗收 PASS） | Socket handshake Token、事件 membership 及頻道授權。 | Phase 1；多分頁重連屬 Phase 4 |
+| AUD-03 | P0 | FIXED（resolver 測試 PASS） | Pages 正式 API 固定；override 僅限本機。 | Phase 1；正式部署 NOT_RUN |
+| AUD-04 | P0 | FIXED（隔離驗收 PASS） | REST 不接受客戶端固定骰值，結果由伺服器決定。 | Phase 1 |
 | AUD-05 | P1 | OPEN | 新註冊密碼下限弱，未見限流及表單防重複送出。 | Phase 2 |
 | AUD-06 | P1 | OPEN | 房間開始條件未檢查玩家在線狀態。 | Phase 3 |
 | AUD-07 | P1 | OPEN | 關鍵遊戲資料背景寫入，成功回應未保證持久化。 | Phase 6 |

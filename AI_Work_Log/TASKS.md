@@ -35,3 +35,4 @@
 ## V2.1 Phase 0（Session `qg-20261215-224148`）
 
 - [x] QG-V21-PHASE0：DONE（等待使用者人工驗收）；已完成 Repo 身分核對、程式碼／workflow 盤點、build／lint／本機 SQLite smoke 與真實測試基線，建立四份 `docs/v2.1/` 文件、同步 README／AI_Work_Log／lockfile，並於本機 commit `97b887b`。`npm audit` high findings、runner teardown failure 及 NOT_RUN 項目已明確列為後續風險；Phase 1 未開始。
+- [ ] QG-V21-PHASE1：IN_PROGRESS（Session `qg-v21-phase1-20261216-193459`）；AUD-01–04 已修正；10 組專用隔離安全測試、Build、Lint、legacy unit regression 均 PASS。AUD-12 兩項 High dependency findings 仍為 release blocker；AUD-16 舊 Live runner teardown EBUSY 已定位程式碼原因但未修復，留 Phase 8。Browser E2E、MSSQL adapter、Azure／正式 API NOT_RUN。尚須完成最終差異／敏感資訊檢查及本機 Commit，完成後停在人工驗收點，不得開始 Phase 2。

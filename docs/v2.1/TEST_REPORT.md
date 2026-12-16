@@ -1,4 +1,4 @@
-# QuizGo V2.1 Phase 0 — 測試基線報告
+# QuizGo V2.1 測試報告
 
 測試環境：Windows 10 Home，Node.js `v22.17.0`，本機開發分支 `fix/stability-security-v2.1`。僅使用臨時測試簽章金鑰與獨立 SQLite；未連正式 API、Azure SQL 或正式服務。詳細持續紀錄見 [`AI_Work_Log/WORK_LOG.md`](../../AI_Work_Log/WORK_LOG.md)。
 
@@ -54,3 +54,29 @@
 - 本機 smoke：1 項，PASS。
 - MSSQL adapter、Azure、`npm test`、Browser E2E／截圖：各為 NOT_RUN，原因如上。
 - 未執行正式站掃描、負載測試或資料庫操作。
+
+## Phase 1 — 安全與遊戲公平性
+
+測試時間：2026-12-16；Windows 10 Home、Node.js `v22.17.0`。`npm run test:phase1` 啟動獨立本機 HTTP/Socket.IO 子程序，使用 OS 暫存目錄唯一 SQLite、隨機測試簽章 key 及本機埠；所有測試資料於正常完成後清理。沒有連線正式 API、Azure SQL 或其他遠端 DB。
+
+| 項目 | 結果 | 指令／情境 | 說明 |
+|---|---|---|---|
+| TypeScript build | PASS | `npm run build` | Phase 1 修改後通過。 |
+| TypeScript lint | PASS | `npm run lint` | `tsc --noEmit` 通過。 |
+| REST／Socket／API URL／骰子隔離安全測試 | PASS | `npm run test:phase1` | 10 組斷言通過：health、註冊／登入、匿名／錯誤 Token／冒名、非成員 room/game 讀取、未授權狀態操作、Socket 未登入／非成員／冒名、合法成員頻道、拒絕 `fixed_steps`、伺服器隨機擲骰、Pages URL override 抵抗及本機開發 override。 |
+| 舊 unit regression | PASS | `SKIP_SERVER_TESTS=1` 下 `node node_modules/tsx/dist/cli.mjs scripts/verify_all.ts`；測試程序使用獨立暫存 SQLite、臨時 key、`NODE_ENV=test`、`QUIZGO_ENABLE_TEST_DICE=1` | 舊 unit/matrix assertions 全部完成，runner exit 0；Live server 子套件刻意跳過，不能代表整個舊 suite 通過。 |
+| 舊 Live integration runner | NOT_RUN | `scripts/verify_all.ts` | 原 Live 測試仍使用匿名 API 呼叫及無 Token Socket client，與 Phase 1 權限政策不相容；不將它執行失敗當作安全測試結果。專用 Phase 1 runner 已驗證基本合法建房／加入／開始／擲骰。 |
+| Windows SQLite EBUSY 根因 | 已調查，尚未修復 | 檢視 `scripts/verify_all.ts` 的 `finally` teardown | runner 在匯入並初始化 SQLite 的父程序中，最後直接 unlink DB/WAL/SHM，沒有呼叫 `closeDb()`；這是 EBUSY 的直接程式碼風險來源，尚未在舊 runner 中修補／重現，列 Phase 8 修復。Phase 1 runner 以正常 SIGTERM graceful shutdown 及等待 socket close 清理後成功。 |
+| `npm audit` 高風險依賴 | FAIL／release blocker 保留 | Phase 1 再次讀取 `npm audit --json` package findings | 兩筆 High package finding（direct `mssql@11.0.3`、transitive `tedious@18.6.2`）均關聯 GHSA-2mw9-3rwf-qwcg，Tedious 影響 `<=20.4.0`；畸形 packet-size 可同步阻塞 Node event loop，修補版 `20.4.1`。Phase 1 audit 建議 `mssql@12.8.5` major；未盲目 `audit fix --force`、未改依賴。 |
+| MSSQL Mock／本機 SQL adapter／Azure | NOT_RUN | 無隔離 adapter fixture；正式資源禁止 | Phase 1 未連任何 SQL Server；不以 SQLite 測試代替。 |
+| Browser E2E／UI 截圖／正式 Pages 與部署 | NOT_RUN | 無瀏覽器自動化，本階段不連正式站 | URL resolver 以實際前端程式碼擷取執行本機 VM 測試；不宣稱正式瀏覽器或部署已驗證。 |
+
+Phase 1 首輪安全測試在全部功能斷言通過後，因測試 teardown 直接刪除仍開啟的 SQLite 檔案而遇 Windows `EBUSY`，退出 1；修正 Phase 1 測試器 teardown 為等待 Socket close／子程序 graceful exit 後，重跑成功。resolver 測試曾因測試 extractor 邊界錯誤失敗一次，修正測試 extractor 後重跑成功。這兩次失敗均已保留在 `AI_Work_Log/WORK_LOG.md`；不計入最終 PASS。
+
+### Phase 1 結果計數
+
+- 專用 Phase 1 安全檢查：10 組，10 PASS、0 FAIL（最終執行）。
+- Build：1 PASS；Lint：1 PASS；舊 unit regression：1 PASS。
+- Phase 1 舊 Live suite：NOT_RUN（需更新其 client 的 Bearer／Socket auth 才能代表 Phase 1 完整 regression）。
+- `npm audit`：FAIL，2 High；不是 Phase 1 程式測試。
+- Azure／MSSQL adapter、Browser E2E／截圖、正式 Pages／部署：NOT_RUN。

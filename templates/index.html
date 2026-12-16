@@ -3871,9 +3871,9 @@
     }
 
     const IS_STATIC_GITHUB_PAGES = /(?:^|\.)github\.io$/i.test(location.hostname);
-    const DEFAULT_PUBLIC_API_BASE = IS_STATIC_GITHUB_PAGES
-  ? 'https://quizgo-qiipppp-cxawbrbqbvhgedhc.eastasia-01.azurewebsites.net'
-  : '';
+    const DEFAULT_PUBLIC_API_BASE = 'https://quizgo-qiipppp-cxawbrbqbvhgedhc.eastasia-01.azurewebsites.net';
+    const IS_LOCAL_DEVELOPMENT = location.protocol === 'file:' ||
+      location.hostname === 'localhost' || location.hostname === '127.0.0.1';
 
     function normalizeHttpOrigin(raw) {
       if (!raw) return '';
@@ -3887,6 +3887,8 @@
     }
 
     function resolveInitialApiBase() {
+      if (IS_STATIC_GITHUB_PAGES) return DEFAULT_PUBLIC_API_BASE;
+      if (!IS_LOCAL_DEVELOPMENT) return normalizeHttpOrigin(location.origin);
       try {
         const qs = new URLSearchParams(location.search);
         const paramUrl = normalizeHttpOrigin(qs.get('api') || qs.get('server'));
@@ -3897,19 +3899,15 @@
       } catch (_) { }
       const winCfg = normalizeHttpOrigin(window.QUIZGO_API_BASE);
       if (winCfg) return winCfg;
-      const defCfg = normalizeHttpOrigin(DEFAULT_PUBLIC_API_BASE);
-      if (defCfg) return defCfg;
-      if (IS_STATIC_GITHUB_PAGES || location.protocol === 'file:') {
-        try {
-          return normalizeHttpOrigin(localStorage.getItem('quizgo_api_base'));
-        } catch (_) {
-          return '';
-        }
+      try {
+        return normalizeHttpOrigin(localStorage.getItem('quizgo_api_base'));
+      } catch (_) {
+        return '';
       }
-      return normalizeHttpOrigin(location.origin);
     }
 
     let API_BASE = resolveInitialApiBase();
+    let backendHealth = API_BASE ? 'checking' : 'offline';
     function hasLiveBackend() {
       return Boolean(API_BASE);
     }
@@ -3918,8 +3916,31 @@
       return API_BASE ? (API_BASE + cleanPath) : cleanPath;
     }
 
+    async function checkBackendHealth() {
+      if (!API_BASE) {
+        backendHealth = 'offline';
+        return false;
+      }
+      backendHealth = 'checking';
+      try {
+        const res = await fetch(apiUrl('/health'), { cache: 'no-store' });
+        const data = await res.json();
+        backendHealth = res.ok && data && data.ok ? 'healthy' : 'unavailable';
+      } catch (_) {
+        backendHealth = 'unavailable';
+      }
+      if (backendHealth === 'healthy') await syncServerConfig();
+      const state = document.getElementById('backend-health-state');
+      if (state) {
+        state.textContent = backendHealth === 'healthy'
+          ? '🟢 後端連線正常'
+          : backendHealth === 'checking' ? '🟡 正在檢查後端連線…' : '🔴 後端暫時無法連線';
+      }
+      return backendHealth === 'healthy';
+    }
+
     async function syncServerConfig() {
-      if (!hasLiveBackend()) return;
+      if (!hasLiveBackend() || backendHealth !== 'healthy') return;
       try {
         const [cfgRes, metaRes] = await Promise.all([
           fetch(apiUrl('/api/config')),
@@ -6249,8 +6270,13 @@
     }
 
     function setAuthSession(user, token) {
+      const nextToken = token || '';
+      if (mpSocket && authToken !== nextToken) {
+        mpSocket.disconnect();
+        mpSocket = null;
+      }
       authUser = user;
-      authToken = token || '';
+      authToken = nextToken;
       myPlayerId = user ? user.player_id : getMyPlayerId();
       if (user && user.nickname) myName = user.nickname;
     }
@@ -6392,18 +6418,21 @@
         box.innerHTML = `<div class="auth-card">
       <div style="font-size:14px;font-weight:900;color:#B45309;margin-bottom:6px">🌐 目前尚未連線到 QuizGo 遊戲後端伺服器</div>
       <div style="font-size:12.5px;color:var(--mut);line-height:1.55;margin-bottom:10px">
-        ${IS_STATIC_GITHUB_PAGES
-          ? 'GitHub Pages 僅能提供靜態網頁，無法處理帳號註冊、SQLite 存檔與多人房間。請直接開啟已部署的 QuizGo 正式遊戲網址，或在下方填入後端伺服器網址：'
-          : '偵測到目前以本機檔案開啟（file://），請啟動伺服器後從 http://127.0.0.1:3000 開啟，或於下方輸入遊戲伺服器網址：'}
+        ${IS_LOCAL_DEVELOPMENT
+          ? '請啟動本機伺服器，或指定本機開發用的 QuizGo API：'
+          : '目前無法使用遊戲後端，請確認服務狀態後重試。'}
       </div>
-      <input id="inp-backend-url" class="input-3d auth-field" placeholder="https://你的QuizGo遊戲網址（或 http://127.0.0.1:3000）">
+      ${IS_LOCAL_DEVELOPMENT ? '<input id="inp-backend-url" class="input-3d auth-field" placeholder="http://127.0.0.1:3000">' : ''}
+      <div id="backend-health-state" style="font-size:12px;margin:6px 0;color:var(--mut)">🔴 後端暫時無法連線</div>
       <div class="auth-err" id="auth-err"></div>
       <div style="display:flex;gap:8px;flex-direction:column">
-        <button type="button" class="btn-3d btn-roll intro-go" id="btn-connect-backend" style="width:100%;padding:11px 16px;font-size:16px">🔗 連線至遊戲伺服器</button>
+        ${IS_LOCAL_DEVELOPMENT ? '<button type="button" class="btn-3d btn-roll intro-go" id="btn-connect-backend" style="width:100%;padding:11px 16px;font-size:16px">🔗 連線至遊戲伺服器</button>' : ''}
+        <button type="button" class="mp-mini-btn" id="btn-retry-backend" style="width:100%;padding:8px 12px;font-size:13px">↻ 重新檢查連線</button>
         <button type="button" class="mp-mini-btn" id="btn-offline-solo" style="width:100%;padding:8px 12px;font-size:13px">🎮 先體驗單人離線練習（免註冊）</button>
       </div>
     </div>`;
-        $('#btn-connect-backend').onclick = async () => {
+        const connectButton = $('#btn-connect-backend');
+        if (connectButton) connectButton.onclick = async () => {
           const errEl = $('#auth-err');
           errEl.textContent = '';
           const norm = normalizeHttpOrigin($('#inp-backend-url').value);
@@ -6421,11 +6450,15 @@
             }
             API_BASE = norm;
             try { localStorage.setItem('quizgo_api_base', norm); } catch (_) { }
-            await syncServerConfig();
+            await checkBackendHealth();
             renderIntroAuth();
           } catch (err) {
             errEl.textContent = (err && err.message) ? err.message : '無法連線至該遊戲伺服器';
           }
+        };
+        $('#btn-retry-backend').onclick = async () => {
+          await checkBackendHealth();
+          renderIntroAuth();
         };
         $('#btn-offline-solo').onclick = () => { introDone = true; showCharSelect(); };
         return;
@@ -6433,7 +6466,7 @@
 
       const isReg = authMode === 'register';
       box.innerHTML = `<div class="auth-card">
-    ${IS_STATIC_GITHUB_PAGES ? `<div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px;color:#0F766E;background:#CCFBF1;padding:5px 8px;border-radius:8px;margin-bottom:8px"><span>🔗 已連線：${esc(API_BASE)}</span><button type="button" id="btn-reset-backend" style="border:none;background:transparent;color:#0F766E;font-weight:900;cursor:pointer;text-decoration:underline">更換</button></div>` : ''}
+    <div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px;color:#0F766E;background:#CCFBF1;padding:5px 8px;border-radius:8px;margin-bottom:8px"><span id="backend-health-state">${backendHealth === 'healthy' ? '🟢 後端連線正常' : backendHealth === 'checking' ? '🟡 正在檢查後端連線…' : '🔴 後端暫時無法連線'}</span><button type="button" id="btn-retry-backend" style="border:none;background:transparent;color:#0F766E;font-weight:900;cursor:pointer;text-decoration:underline">重新檢查</button></div>
     <div class="auth-tabs">
       <button type="button" class="auth-tab ${!isReg ? 'on' : ''}" id="tab-login">🔑 會員登入</button>
       <button type="button" class="auth-tab ${isReg ? 'on' : ''}" id="tab-reg">✨ 註冊帳號</button>
@@ -6445,14 +6478,10 @@
     <button type="button" class="btn-3d btn-roll intro-go" id="btn-auth-submit" style="width:100%;padding:13px 20px;font-size:18px">${isReg ? '✨ 註冊並踏上冒險' : '🚀 登入並踏上冒險'}</button>
   </div>`;
 
-      const resetBtn = $('#btn-reset-backend');
-      if (resetBtn) {
-        resetBtn.onclick = () => {
-          API_BASE = '';
-          try { localStorage.removeItem('quizgo_api_base'); } catch (_) { }
-          renderIntroAuth();
-        };
-      }
+      $('#btn-retry-backend').onclick = async () => {
+        await checkBackendHealth();
+        renderIntroAuth();
+      };
       $('#tab-login').onclick = () => { authMode = 'login'; renderIntroAuth(); };
       $('#tab-reg').onclick = () => { authMode = 'register'; renderIntroAuth(); };
 
@@ -6503,8 +6532,11 @@
 
     function ensureSocket() {
       if (mpSocket) return mpSocket;
-      if (!hasLiveBackend() || typeof io === 'undefined') return null;
-      mpSocket = io(API_BASE, { transports: ['websocket', 'polling'] });
+      if (!hasLiveBackend() || !authToken || typeof io === 'undefined') return null;
+      mpSocket = io(API_BASE, {
+        transports: ['websocket', 'polling'],
+        auth: { token: authToken }
+      });
       mpSocket.on('room_state', room => {
         if (!room) return;
         mpRoom = room;
@@ -6588,7 +6620,7 @@
 
     function joinSocketChannel(code) {
       const s = ensureSocket();
-      if (s && code) s.emit('join_room_channel', { room_code: code, player_id: myPlayerId });
+      if (s && code) s.emit('join_room_channel', { room_code: code });
     }
 
     function leaveSocketChannel(code) {
@@ -7381,7 +7413,7 @@
       { name: '小美', ch: 2, pos: 0, coin: 100, sc: 0, card: null, isMe: false }
     ];
     initThree();
-    syncServerConfig();
+    checkBackendHealth();
     fetchCityWeather(0);
     rebuild3DBoard();
     updateUI();
