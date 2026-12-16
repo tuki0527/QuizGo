@@ -34,4 +34,4 @@
 
 ## V2.1 Phase 0（Session `qg-20261215-224148`）
 
-- [ ] QG-V21-PHASE0：IN_PROGRESS；已完成程式碼／workflow 盤點、build／lint／SQLite smoke 與測試基線，已建立 `docs/v2.1/AUDIT.md`、`IMPLEMENTATION_PLAN.md`、`TEST_REPORT.md`、`KNOWN_ISSUES.md`；待文件／diff 檢查、工作紀錄同步及本機 Commit。Phase 0 回報驗收後停下等待使用者確認，不進入 Phase 1。
+- [x] QG-V21-PHASE0：DONE（等待使用者人工驗收）；已完成 Repo 身分核對、程式碼／workflow 盤點、build／lint／本機 SQLite smoke 與真實測試基線，建立四份 `docs/v2.1/` 文件、同步 README／AI_Work_Log／lockfile，並於本機 commit `97b887b`。`npm audit` high findings、runner teardown failure 及 NOT_RUN 項目已明確列為後續風險；Phase 1 未開始。

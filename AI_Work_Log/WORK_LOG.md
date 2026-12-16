@@ -178,3 +178,13 @@
 - 操作後紀錄：staged diff 範圍確認為 15 個預期文件，包含 4 份報告、README、AI_Work_Log 與 lockfile；無程式原始碼、workflow、環境設定或測試資料。`git diff --cached --check` PASS；報告完整審閱，Phase 1–9 順序／驗收與 AUD-01–17 對照齊全；lockfile diff 是新增 manifest 已宣告的 mssql dependency tree。此次掃描未發現疑似憑證／Token；只有 WORK_LOG 有本次 staging 後新增的 WAL 未 staged。
 - 操作前 WAL：準備再次 staging 最後追加的 `AI_Work_Log/WORK_LOG.md`，然後檢查 index 與 worktree 是否一致、跑 staged diff whitespace／範圍檢查，確認後建立本機 Conventional Commit；不 Push／Merge／部署。
 - 2026-12-15 23:28:12 +08:00 操作前 WAL：準備在已驗證的 `fix/stability-security-v2.1` 對已審閱的 Phase 0 15 檔案建立本機 Git Commit，預定訊息 `docs: add V2.1 Phase 0 audit baseline`，含必要 Co-authored-by trailer。目的：交付基線文件、工作紀錄與 lockfile sync；影響只限本機開發分支；風險為 pre-commit／簽章 hook 可能拒絕，若失敗如實記錄；不 Push、不 Merge、不部署。
+- 操作後紀錄：commit command 成功輸出 `97b887b docs: add V2.1 Phase 0 audit baseline`，15 檔案、1597 insertions／23 deletions。未收到 hook 錯誤；沒有 Push、Merge 或部署。
+- 操作前 WAL：準備唯讀執行 commit 後 `git status --short --branch`、`git log -1 --oneline` 及 `git show --stat --oneline HEAD`，驗證 commit hash、範圍及剩餘差異；不執行 remote 操作。
+- 操作後紀錄（2026-12-15 23:29:31 +08:00）：確認 HEAD 為 `97b887b docs: add V2.1 Phase 0 audit baseline`，提交範圍 15 檔案如預期；分支相對 `origin/main` ahead 2。工作樹僅有 commit 後追加的 `AI_Work_Log/WORK_LOG.md` 記錄待同步，沒有其他未提交檔案；未執行 remote 操作。
+- 操作前 WAL（2026-12-15 23:29:31 +08:00）：準備更新 `CURRENT_STATUS.md`、`TASKS.md`、`HANDOVER.md` 與本紀錄，將 Phase 0 文件／基線標為完成並註明 artifact commit `97b887b`，同時記錄 audit/runner 未解風險及等待使用者驗收；不進入 Phase 1。完成後將此純紀錄更新提交至本機分支，不 Push。
+- 操作後紀錄（2026-12-16 16:48:08 +08:00）：`CURRENT_STATUS.md` 與 `TASKS.md` 已更新為 Phase 0 文件／基線完成並等待使用者驗收，記錄 artifact commit `97b887b`；更新 `HANDOVER.md` 時第一個 patch 因舊句子不匹配而未套用該檔，已讀取現況後精準修正，未刪除任何歷史記錄。需檢查這四個工作紀錄檔最終 diff，再建立純紀錄 follow-up 本機 commit。
+- 操作前 WAL（2026-12-16 16:48:08 +08:00）：準備唯讀檢查 `CURRENT_STATUS.md`、`TASKS.md`、`HANDOVER.md` 及 staged／unstaged 差異，確認 Phase 0 狀態一致、風險如實、Phase 1 未開始；接著暫存僅上述工作紀錄更新並建立本機 Conventional Commit，不 Push。
+- 操作後紀錄（2026-12-16 16:53:49 +08:00）：四份工作紀錄內容一致，Phase 0 標為文件／基線完成並等待人工驗收，P0/P1／audit／runner／NOT_RUN 風險均保留；`git diff --check` PASS。自 artifact commit 後僅 `CURRENT_STATUS.md`、`TASKS.md`、`HANDOVER.md`、`WORK_LOG.md` 有預期差異，無程式或設定檔變更。
+- 操作前 WAL（2026-12-16 16:53:49 +08:00）：準備僅暫存上述四份 AI_Work_Log 文件，複查 staged 差異後建立 Conventional Commit 記錄 artifact hash 與交接狀態；只在本機分支，不 Push／Merge／部署。
+- 操作後紀錄（2026-12-16 18:54:14 +08:00）：四份狀態／交接文件已 staged；`git diff --cached --check` PASS，摘要 4 個 AI_Work_Log 檔案、23 insertions／14 deletions。沒有程式碼或設定檔變更。
+- 操作前 WAL（2026-12-16 18:54:14 +08:00）：準備將本次 staging 結果寫入此工作紀錄、再次 stage `WORK_LOG.md` 並確認 staged/worktree 一致；之後以 `docs: finalize V2.1 Phase 0 handover` 建立本機 follow-up commit（附 co-author trailer），不 Push。
