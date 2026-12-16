@@ -34,7 +34,7 @@
 | AUD-07 | P1 | OPEN | 關鍵遊戲資料背景寫入，成功回應未保證持久化。 | Phase 6 |
 | AUD-08 | P1 | OPEN | 多 Socket／分頁斷線可能誤判玩家 offline。 | Phase 3–4 |
 | AUD-09 | P2 | OPEN | health 回應未實際驗證 DB readiness。 | Phase 5–7 |
-| AUD-10 | P2 | OPEN | Token/session 重整與對局恢復政策不完整。 | Phase 2–4 |
+| AUD-10 | P2 | FIXED（本機隔離／瀏覽器流程通過） | 有限效期 Bearer Token 持久化並由 `/api/auth/me` 驗證；XSS／server revoke／完整房間重連仍有限制。 | 本次授權 bugfix；完整房間重連仍屬 Phase 4 |
 | AUD-11 | P2 | OPEN | API timeout、錯誤提示及非冪等重送處理不一致。 | Phase 5 |
 | AUD-12 | P1 | OPEN／release blocker | `npm audit` 回報 2 high，修復需評估 `mssql` major upgrade。 | Phase 6 |
 | AUD-13 | P2 | OPEN | 無 MSSQL Mock／adapter suite；本機 SQL adapter integration NOT_RUN。 | Phase 6、8 |
@@ -44,3 +44,18 @@
 | AUD-17 | P2 | OPEN（保密界線） | 靜態單人題庫無法保密；解說 API 未依作答狀態授權。 | Phase 1／產品政策 |
 
 Azure SQL／正式 API 未測試，且未執行正式資料庫操作。Phase 0 的歷史測試結果見 `AI_Work_Log/TEST_LOG.md` 及 `docs/v2.1/TEST_REPORT.md`。
+
+## ISSUE-003：登入後重新整理遺失登入狀態
+
+- Severity：P1（登入流程可靠性；Token 持久化同時需控制 XSS／憑證失效風險）
+- Session／Task：`qg-v21-session-persistence-20261216-215808`／`QG-V21-SESSION-PERSISTENCE`
+- 問題描述：成功登入後重新整理或重新開啟頁面，使用者被要求重新登入。
+- 根因證據：`templates/index.html` 將 `authToken` 初始化為空字串，只在記憶體內設定登入狀態；`restoreAuthSession()` 只在記憶體 Token 存在時呼叫 `/api/auth/me`。頁面重載會丟失此變數，因而不會驗證既有登入憑證。後端已有有限效期的簽章 Token 及 `/api/auth/me` 權威驗證端點。
+- 修正前重現條件：於本機隔離環境登入，重新載入首頁；修正前頁面會直接顯示登入表單，沒有嘗試伺服器驗證。
+- 影響：需重複登入；暫時網路失敗與無效憑證目前亦缺乏足夠明確的登入恢復狀態。
+- 修正方向：持久化有限效期的 Bearer Token（不保存密碼或前端可信身份）；初始化先顯示驗證狀態，再向 `/api/auth/me` 驗證；401 才清除憑證並提示重新登入；暫時網路錯誤保留憑證且提供重試；登出清除憑證。
+- 安全取捨：跨來源 HttpOnly Cookie 需處理第三方 Cookie 限制、credentialed CORS 及 CSRF；本次評估採用現有 Bearer/CORS 架構，須明確記錄 localStorage Token 可被同源 XSS 讀取的剩餘風險及有限 Token 到期時間。
+- 驗收條件：本機隔離測試覆蓋登入後重載／重新開啟、有效 Token 復原伺服器 user、過期／竄改 Token 清除並提示、網路中斷保留 Token 且可重試、主動登出後重載不恢復；初始化期間不閃現登入表單。
+- 修正及驗證：`templates/index.html` 登入成功保存有限效期 Bearer Token；重載先顯示 checking 再以 `/api/auth/me` 驗證，401 清除並提示，network／逾時／非 401 保留 Token 並提供 retry，logout 清除本機 Token。`npm run test:session` 11/11、`npm run test:phase1` 10/10、Build、Lint 均 PASS；本機瀏覽器 reload／新 tab／tampered／offline retry／logout reload 均通過。
+- 目前處理狀態：RESOLVED（2026-12-16，本機隔離／瀏覽器驗證）；`docs/v2.1/TEST_REPORT.md` 記錄延遲成功回應視覺 transition NOT_RUN。
+- 剩餘風險：localStorage Bearer Token 可被同源 XSS 讀取；Token 沿用 7 日 expiry，登出不做 server revoke；完整多人房間重連留 Phase 4。

@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### QuizGo V2.1 Session Persistence Bugfix
+
+#### Added
+- `scripts/session_persistence.mjs` 與 `npm run test:session`：隔離驗證 refresh restore、過期／竄改 Token、network／503、登出及儲存失敗行為。
+
+#### Changed
+- 前端保存有限效期 Bearer Token，reload/new tab 呼叫 `/api/auth/me` 復原伺服器確認的 user；加入驗證 loading、401 重新登入提示、暫時離線重試及主動登出清除。
+- ISSUE-003／AUD-10 登記並依本機／瀏覽器測試更新狀態；完整遊戲房間重連仍留 Phase 4。
+
+#### Security / Known Issues
+- localStorage 中 Bearer Token 可被同源 XSS 讀取；Token 沿用 7 日效期，logout 僅移除本機憑證、不撤銷已簽發 Token。未保存密碼或 user profile；無 refresh token。
+- 未連正式 API、Azure／正式 DB；未部署。
+
 ### QuizGo V2.1 Phase 1
 
 #### Added

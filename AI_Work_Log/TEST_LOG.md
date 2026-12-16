@@ -72,3 +72,17 @@
 - Browser E2E／截圖、MSSQL adapter／Mock、Azure SQL、正式 API／部署：NOT_RUN；未進行正式環境測試。
 - 中途失敗：Phase 1 runner 初次清理遇 EBUSY，resolver extractor 曾錯取程式區段；兩者修正後完整 rerun PASS，詳見 `WORK_LOG.md`。
 - 結果：Phase 1 功能相關 build、lint、專用 security tests 及既有 unit regression PASS；High dependency audit 仍為 release blocker，正式環境／瀏覽器與舊 Live suite 未驗證。
+
+## T-20261216-V21-SESSION — Session Persistence bugfix
+
+- 測試時間：2026-12-16 22:25–22:30 +08:00。
+- 測試環境：Windows 10 Home、Node.js v22.17.0；localhost，唯一暫存 SQLite、隨機簽章 key／port；瀏覽器測試帳號為臨時資料。沒有使用真實會員資料或正式憑證。
+- Build：`npm run build` PASS（最終修改後）。
+- Lint：`npm run lint` PASS（`tsc --noEmit`，最終修改後）。
+- 專用測試：`npm run test:session` PASS，11/11 檢查組。覆蓋獨立 SQLite health、註冊／登入、有效 `/api/auth/me`、有效簽章但過期 Token 401、竄改 Token 401；實際前端 source VM 驗證 reload 讀取 Token但不信任 cached user、server user restore、expired/tampered 401 清除並提示、network fetch error 與 HTTP 503 保留 Token、retry 成功、logout 清除後 reload anonymous、storage access failure 顯示錯誤且不假裝登出。最終 exit 0；本次專用 SQLite／WAL/SHM 清理成功。
+- Phase 1 regression：`npm run test:phase1` PASS，10/10 檢查組；包含合法註冊／登入、多人建房／加入／角色選擇／準備／開始／擲骰及既有 REST／Socket／dice 安全行為。exit 0。
+- 本機瀏覽器：以 `http://127.0.0.1:32187/` 使用明確 localhost development API override。登入後 reload 與同源新 tab 均恢復後端 user；無效 Token reload 回 401，提示重新登入並清除；中斷 `/api/auth/me` 顯示暫時無法驗證並保留 Token，解除後 retry 恢復；主動登出清除 Token，reload 不恢復。Pending request snapshot 顯示 loading 且無登入表單。延遲成功回應的瀏覽器 fixture 無法由 harness 完成，該特定視覺 transition NOT_RUN；一次 10 秒 timeout 路徑顯示 timeout 並保留 Token。
+- 中途失敗：`renderIntroAuth` VM mock `this` TypeError、Windows WAL `EBUSY` 清理、摘要 `11/10` 及 Browser page ID 失效均已記錄。Harness／摘要／bounded cleanup 修正後 session suite 最終 11/11 PASS；Browser page ID 失效後重新開頁完成測試。一次 delayed route continuation／fulfill 無法完成，不隱瞞為 NOT_RUN。
+- 清理：localhost server 已停止；TCP 32187 無 listener；唯一 temp UI test folder 已刪除。`npm run test:session` 自動清理成功。
+- 正式 API、Azure SQL、正式 DB／部署：NOT_RUN；未執行 `npm audit`、MSSQL adapter、跨瀏覽器矩陣或截圖；沒有正式環境操作。
+- 結果：授權範圍內的 Session Persistence、build/lint 及 Phase 1 regression 通過；仍保留 localStorage 同源 XSS、7 日 expiry／無 server revoke、延遲成功視覺 fixture NOT_RUN；等待人工驗收。

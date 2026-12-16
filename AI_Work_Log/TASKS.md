@@ -36,3 +36,7 @@
 
 - [x] QG-V21-PHASE0：DONE（等待使用者人工驗收）；已完成 Repo 身分核對、程式碼／workflow 盤點、build／lint／本機 SQLite smoke 與真實測試基線，建立四份 `docs/v2.1/` 文件、同步 README／AI_Work_Log／lockfile，並於本機 commit `97b887b`。`npm audit` high findings、runner teardown failure 及 NOT_RUN 項目已明確列為後續風險；Phase 1 未開始。
 - [x] QG-V21-PHASE1：DONE（等待使用者人工驗收；Session `qg-v21-phase1-20261216-193459`）；AUD-01–04 已修正；10 組專用隔離安全測試、Build、Lint、legacy unit regression 均 PASS。AUD-12 兩筆 High package findings 仍為 release blocker；AUD-16 舊 Live runner teardown EBUSY 已定位程式碼原因但未修復，留 Phase 8。Browser E2E、MSSQL adapter、Azure／正式 API NOT_RUN。Phase 1 本機 Commit `76a50ef` 已建立；停在人工驗收點，不得開始 Phase 2。
+
+## 授權的 Session Persistence Bugfix（不代表開始 Phase 2）
+
+- [x] QG-V21-SESSION-PERSISTENCE：DONE（本機驗證完成，等待人工驗收；Session `qg-v21-session-persistence-20261216-215808`）；有限效期 Bearer Token 持久化、reload／新 tab 由 `/api/auth/me` 驗證並恢復伺服器 user；401 清除並提示，網路／503 保留並可重試，登出清除；`npm run test:session` 11/11、`npm run test:phase1` 10/10、Build/Lint PASS。完整遊戲房間 Socket 重連仍留 Phase 4；未開始 Phase 2 其他工作。

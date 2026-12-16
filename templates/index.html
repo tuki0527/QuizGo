@@ -6242,9 +6242,40 @@
     }
 
     /* ── 階段 1：島嶼進場 ── */
+    const AUTH_TOKEN_STORAGE_KEY = 'quizgo_auth_token';
+    const AUTH_RESTORE_TIMEOUT_MS = 10000;
+    let authStorageWarning = '';
     let authToken = '';
+    try {
+      authToken = localStorage.getItem(AUTH_TOKEN_STORAGE_KEY) || '';
+    } catch (e) {
+      authStorageWarning = '瀏覽器無法讀取登入憑證儲存空間；請允許本站使用本機儲存後再登入。';
+    }
     let authUser = null;
+    let authSessionStatus = authToken ? 'checking' : 'anonymous';
+    let authSessionMessage = authStorageWarning;
+    let authRestoreInFlight = false;
     let authMode = 'login'; // 'login' | 'register'
+
+    function persistAuthToken(token) {
+      try {
+        localStorage.setItem(AUTH_TOKEN_STORAGE_KEY, token);
+        authStorageWarning = '';
+        return true;
+      } catch (e) {
+        authStorageWarning = '瀏覽器無法保存登入憑證；請檢查本機儲存權限後再登入。';
+        return false;
+      }
+    }
+
+    function clearPersistedAuthToken() {
+      try {
+        localStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
+        return true;
+      } catch (e) {
+        return false;
+      }
+    }
 
     function getMyPlayerId() {
       if (authUser && authUser.player_id) return authUser.player_id;
@@ -6277,41 +6308,93 @@
       }
       authUser = user;
       authToken = nextToken;
+      authSessionStatus = user ? 'authenticated' : 'anonymous';
       myPlayerId = user ? user.player_id : getMyPlayerId();
       if (user && user.nickname) myName = user.nickname;
     }
 
     async function restoreAuthSession() {
-      if (!authToken || !hasLiveBackend()) return false;
-      try {
-        const res = await fetch(apiUrl('/api/auth/me'), { headers: { 'Authorization': 'Bearer ' + authToken } });
-        const rawText = await res.text();
-        let data = null;
-        try { data = rawText ? JSON.parse(rawText) : null; } catch (_) { data = null; }
-        if (res.ok && data && data.ok && data.user) {
-          setAuthSession(data.user, authToken);
-          if (data.active_room_code && data.active_game && !started) {
-            roomCode = data.active_room_code;
-            myPlayerId = data.user.player_id;
-            myName = data.user.nickname;
-            isOnline = true;
-            ensureSocket();
-            joinSocketChannel(roomCode);
-            enterMultiplayerMatch(data.active_game);
-            addLog('🔄 已自動恢復進行中的多人對局連線！');
-            return true;
-          }
-          if (flowStage === 'intro') renderIntroAuth();
-          return false;
-        } else {
-          setAuthSession(null, '');
-          if (flowStage === 'intro') renderIntroAuth();
-          return false;
-        }
-      } catch (e) {
+      if (!authToken || authRestoreInFlight) return false;
+      if (!hasLiveBackend()) {
+        authSessionStatus = 'unavailable';
+        authSessionMessage = '目前無法連線驗證登入狀態；登入憑證已保留，請檢查連線後重試。';
         if (flowStage === 'intro') renderIntroAuth();
         return false;
       }
+
+      authRestoreInFlight = true;
+      authSessionStatus = 'checking';
+      authSessionMessage = '';
+      if (flowStage === 'intro') renderIntroAuth();
+      const token = authToken;
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), AUTH_RESTORE_TIMEOUT_MS);
+      try {
+        const res = await fetch(apiUrl('/api/auth/me'), {
+          headers: { 'Authorization': 'Bearer ' + token },
+          signal: controller.signal,
+        });
+        const rawText = await res.text();
+        let data = null;
+        try { data = rawText ? JSON.parse(rawText) : null; } catch (_) { data = null; }
+        if (authToken !== token) return false;
+        if (res.status === 401) {
+          const cleared = clearPersistedAuthToken();
+          setAuthSession(null, '');
+          authSessionStatus = 'expired';
+          authSessionMessage = cleared
+            ? '登入憑證已失效，請重新登入。'
+            : '登入憑證已失效，請重新登入；但瀏覽器無法清除本機憑證，請檢查儲存權限。';
+          if (flowStage === 'intro') renderIntroAuth();
+          return false;
+        }
+        if (!res.ok || !data || !data.ok || !data.user) {
+          authSessionStatus = 'unavailable';
+          authSessionMessage = '目前無法驗證登入狀態；登入憑證已保留，請稍後重試。';
+          if (flowStage === 'intro') renderIntroAuth();
+          return false;
+        }
+
+        setAuthSession(data.user, token);
+        authSessionStatus = 'authenticated';
+        authSessionMessage = '';
+        if (data.active_room_code && data.active_game && !started) {
+          roomCode = data.active_room_code;
+          myPlayerId = data.user.player_id;
+          myName = data.user.nickname;
+          isOnline = true;
+          ensureSocket();
+          joinSocketChannel(roomCode);
+          enterMultiplayerMatch(data.active_game);
+          addLog('🔄 已自動恢復進行中的多人對局連線！');
+          return true;
+        }
+        if (flowStage === 'intro') renderIntroAuth();
+        return false;
+      } catch (e) {
+        if (authToken === token) {
+          authSessionStatus = 'unavailable';
+          authSessionMessage = e && e.name === 'AbortError'
+            ? '登入驗證逾時；登入憑證已保留，請檢查連線後重試。'
+            : '目前無法連線驗證登入狀態；登入憑證已保留，請檢查連線後重試。';
+          if (flowStage === 'intro') renderIntroAuth();
+        }
+        return false;
+      } finally {
+        clearTimeout(timeoutId);
+        authRestoreInFlight = false;
+      }
+    }
+
+    function logoutAuthSession() {
+      if (!clearPersistedAuthToken()) {
+        authSessionMessage = '無法清除本機登入憑證，尚未登出；請檢查瀏覽器儲存權限後重試。';
+        return false;
+      }
+      setAuthSession(null, '');
+      authSessionStatus = 'anonymous';
+      authSessionMessage = authStorageWarning;
+      return true;
     }
 
     async function openRecordsModal(defaultTab = 'stats') {
@@ -6401,15 +6484,23 @@
     function renderIntroAuth() {
       const box = $('#intro-auth-box');
       if (!box) return;
+      if (authSessionStatus === 'checking') {
+        box.innerHTML = `<div class="auth-card" role="status" aria-live="polite">
+      <div style="font-size:15px;font-weight:900;color:#0F766E">🔐 正在驗證登入狀態…</div>
+      <div style="font-size:12.5px;color:var(--mut);margin-top:6px">正在向遊戲伺服器確認帳號，請稍候。</div>
+    </div>`;
+        return;
+      }
       if (authUser) {
         box.innerHTML = `<div class="auth-card">
       <div class="auth-welcome"><span>👋 歡迎回來，${esc(authUser.nickname)}</span><button type="button" class="mp-mini-btn" id="btn-logout">登出</button></div>
+      ${authSessionMessage ? `<div class="auth-err" role="alert">${esc(authSessionMessage)}</div>` : ''}
       <div style="display:flex;gap:8px;flex-direction:column">
         <button class="btn-3d btn-roll intro-go" id="btn-intro-go" style="width:100%;padding:13px 20px;font-size:18px">🚀 踏上冒險旅程</button>
         <button type="button" class="mp-mini-btn" id="btn-open-records" style="width:100%;padding:8px 12px;font-size:13.5px">📊 查看個人歷史對局與答題統計</button>
       </div>
     </div>`;
-        $('#btn-logout').onclick = () => { setAuthSession(null, ''); renderIntroAuth(); };
+        $('#btn-logout').onclick = () => { logoutAuthSession(); renderIntroAuth(); };
         $('#btn-intro-go').onclick = () => { introDone = true; showCharSelect(); };
         $('#btn-open-records').onclick = () => openRecordsModal('stats');
         return;
@@ -6422,9 +6513,10 @@
           ? '請啟動本機伺服器，或指定本機開發用的 QuizGo API：'
           : '目前無法使用遊戲後端，請確認服務狀態後重試。'}
       </div>
+      ${authToken ? `<div class="auth-err" role="status">${esc(authSessionMessage || '登入憑證已保留，但尚未向伺服器驗證。')}</div>` : ''}
       ${IS_LOCAL_DEVELOPMENT ? '<input id="inp-backend-url" class="input-3d auth-field" placeholder="http://127.0.0.1:3000">' : ''}
       <div id="backend-health-state" style="font-size:12px;margin:6px 0;color:var(--mut)">🔴 後端暫時無法連線</div>
-      <div class="auth-err" id="auth-err"></div>
+      <div class="auth-err" id="auth-err">${esc(authStorageWarning)}</div>
       <div style="display:flex;gap:8px;flex-direction:column">
         ${IS_LOCAL_DEVELOPMENT ? '<button type="button" class="btn-3d btn-roll intro-go" id="btn-connect-backend" style="width:100%;padding:11px 16px;font-size:16px">🔗 連線至遊戲伺服器</button>' : ''}
         <button type="button" class="mp-mini-btn" id="btn-retry-backend" style="width:100%;padding:8px 12px;font-size:13px">↻ 重新檢查連線</button>
@@ -6450,16 +6542,32 @@
             }
             API_BASE = norm;
             try { localStorage.setItem('quizgo_api_base', norm); } catch (_) { }
-            await checkBackendHealth();
-            renderIntroAuth();
+            const available = await checkBackendHealth();
+            if (available && authToken) await restoreAuthSession();
+            else renderIntroAuth();
           } catch (err) {
             errEl.textContent = (err && err.message) ? err.message : '無法連線至該遊戲伺服器';
           }
         };
         $('#btn-retry-backend').onclick = async () => {
-          await checkBackendHealth();
-          renderIntroAuth();
+          const available = await checkBackendHealth();
+          if (available && authToken) await restoreAuthSession();
+          else renderIntroAuth();
         };
+        $('#btn-offline-solo').onclick = () => { introDone = true; showCharSelect(); };
+        return;
+      }
+
+      if (authToken && authSessionStatus === 'unavailable') {
+        box.innerHTML = `<div class="auth-card">
+      <div style="font-size:14px;font-weight:900;color:#B45309;margin-bottom:6px">⚠️ 暫時無法驗證登入狀態</div>
+      <div class="auth-err" role="status">${esc(authSessionMessage || '登入憑證已保留，請確認網路後重試。')}</div>
+      <div style="display:flex;gap:8px;flex-direction:column">
+        <button type="button" class="btn-3d btn-roll intro-go" id="btn-retry-auth" style="width:100%;padding:11px 16px;font-size:16px">↻ 重新驗證登入</button>
+        <button type="button" class="mp-mini-btn" id="btn-offline-solo" style="width:100%;padding:8px 12px;font-size:13px">🎮 先體驗單人離線練習（登入憑證保留）</button>
+      </div>
+    </div>`;
+        $('#btn-retry-auth').onclick = () => restoreAuthSession();
         $('#btn-offline-solo').onclick = () => { introDone = true; showCharSelect(); };
         return;
       }
@@ -6474,7 +6582,7 @@
     <input id="inp-auth-user" class="input-3d auth-field" maxlength="24" placeholder="請輸入帳號（3～24 字元）">
     <input id="inp-auth-pass" type="password" class="input-3d auth-field" maxlength="32" placeholder="請輸入密碼（至少 4 字元）">
     ${isReg ? '<input id="inp-auth-nick" class="input-3d auth-field" maxlength="12" placeholder="顯示暱稱（選填，預設同帳號）">' : ''}
-    <div class="auth-err" id="auth-err"></div>
+    <div class="auth-err" id="auth-err">${esc(authSessionMessage || authStorageWarning)}</div>
     <button type="button" class="btn-3d btn-roll intro-go" id="btn-auth-submit" style="width:100%;padding:13px 20px;font-size:18px">${isReg ? '✨ 註冊並踏上冒險' : '🚀 登入並踏上冒險'}</button>
   </div>`;
 
@@ -6497,6 +6605,11 @@
         }
         try {
           const data = await apiPost(isReg ? '/api/auth/register' : '/api/auth/login', { username: u, password: p, nickname: n });
+          if (!data.token || !persistAuthToken(data.token)) {
+            errEl.textContent = authStorageWarning || '登入伺服器未提供有效的登入憑證。';
+            return;
+          }
+          authSessionMessage = '';
           setAuthSession(data.user, data.token);
           introDone = true;
           const resumed = await restoreAuthSession();
@@ -6518,7 +6631,7 @@
       <div class="qg-tag">🌟 歡迎來到臺灣島嶼冒險！請登入或註冊帳號 🌟</div>
       <div id="intro-auth-box"></div>
     </div>`;
-      if (authToken && !authUser && hasLiveBackend()) restoreAuthSession();
+      if (authToken && !authUser) restoreAuthSession();
       else renderIntroAuth();
       camAngle = Math.PI / 4 + .9; camDist = 46; camPitch = 1.28; camLook.x = 0; camLook.y = .3; camLook.z = 0; updateCamera();
       camTo({ a: Math.PI / 4 - .1, d: 18, p: .65 }, 4200, easeOutC);

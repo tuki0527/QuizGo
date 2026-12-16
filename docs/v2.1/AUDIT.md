@@ -110,12 +110,12 @@
 
 ### AUD-10 — Token 僅存記憶體，重整後缺少 session 恢復機制
 
-- **優先級／狀態：** P2／OPEN
-- **證據：** 前端 auth token 儲存在記憶體變數（[`templates/index.html`](../../templates/index.html#L6224)、[`templates/index.html`](../../templates/index.html#L6251-L6255)）；可見登入／註冊／me 流程，但未見 refresh/revoke 路由（[`server.ts`](../../server.ts#L206-L228)）。
-- **影響：** 頁面重整會失去記憶體 Token，使用者需重新登入；遊戲恢復流程可能無法在重整後自動重建已驗證 session。
-- **本機驗證條件：** 使用臨時帳號檢查登入、重整、過期、登出及恢復流程；不得將測試 Token 寫入 log 或截圖。
-- **修正方向：** Phase 2 比較短期 Bearer、Cookie、跨來源部署限制及多分頁需求，明確採用具到期與撤銷策略的方案；不以長效 localStorage Token 作未評估的捷徑。
-- **驗收條件：** 過期／登出 Token 被拒，重整恢復符合明確 session 政策，多分頁行為一致，Token 不出現在日誌或錯誤訊息。
+- **優先級／狀態：** P2／FIXED（本機隔離及瀏覽器流程通過；完整多人房間重連仍屬 Phase 4）
+- **根因證據：** 修正前 `authToken` 僅是頁面記憶體變數；頁面重載會初始化為空，因而略過 `/api/auth/me`。目前 Token 由 `localStorage` key `quizgo_auth_token` 載入（[`templates/index.html`](../../templates/index.html#L6245-L6250)）；後端仍以有限效期簽章 Token 權威驗證（[`src/auth.ts`](../../src/auth.ts#L81-L109)），並由 `/api/auth/me` 回傳伺服器 user（[`server.ts`](../../server.ts#L278-L298)）。
+- **影響／剩餘限制：** 同源 XSS 可讀取並重放 localStorage Bearer Token；此選擇配合 Pages/Azure 跨來源現行 Bearer/CORS，避免 Cookie 的第三方 Cookie／credentialed CORS／CSRF 複雜度。Token 沿用 7 日 expiry；登出清除本機 Token，但不代表伺服器端撤銷該已簽發 Token。完整對局重連、多分頁即時同步及伺服器端 revoke 不屬本次修正。
+- **實際修正：** `templates/index.html` 登入成功即保存有限效期 Bearer Token；重載先顯示 checking 狀態，再向 `/api/auth/me` 驗證，僅採用伺服器 user；401 清除 Token 並提示登入；網路、逾時及非 401 錯誤保留 Token 並提供 retry；logout 移除本機 Token，無法清除時顯示錯誤且不假裝登出。未保存密碼或 user profile，未改 API Token expiry／CORS／資料庫。
+- **本機驗證：** `npm run test:session` 11/11 checks PASS，包含真正簽章過期 Token、竄改 Token、restore／network／503／logout；`npm run test:phase1` 10/10 PASS；在本機隔離 SQLite 瀏覽器測試 reload、新 tab、401、網路中斷／重試及登出後 reload。Pending request 可見 loading 且無登入表單；Browser harness 延遲成功回應 fixture 未能完成，該特定視覺 transition 未獨立驗證（詳 `TEST_REPORT.md`）。
+- **驗收：** Token 到期／無效由伺服器拒絕；重載與同源新 tab 以 `/api/auth/me` 恢復；401 提示重新登入；網路中斷保留憑證且可重試；正常登出後重新載入不恢復。未連正式 Pages、Azure 或正式資料庫。
 
 ### AUD-11 — API 錯誤、逾時與重送處理不一致
 

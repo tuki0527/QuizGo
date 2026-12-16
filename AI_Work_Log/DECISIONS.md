@@ -160,3 +160,18 @@
 - **決定：** Pages 主機一律優先固定 API，忽略 query、window 及 localStorage；自訂 API 只允許 localhost／127.0.0.1／file 本機開發入口；其他 hosted origin 使用同源。
 - **理由／影響：** 防止正式頁面將登入請求送至攻擊者提供之 origin，同時保留明確本機測試能力。
 - **狀態：** 已實作；實際前端 resolver 單元情境驗證 Pages 忽略 query/window/localStorage，本機開發 override 保留；未連正式 Pages／API。
+
+## Session Persistence Bugfix 決策
+
+### D-20261216-V21-BUG-01：以有限效期 Bearer Token 持久化並由 API 驗證 Session
+
+- **日期：** 2026-12-16
+- **背景：** 頁面重載會清除記憶體 `authToken`；前端因此未呼叫既有 `/api/auth/me`。正式前端 GitHub Pages 與 Azure API 為跨來源。
+- **評估方案：**
+  - 跨來源 HttpOnly Cookie：瀏覽器自動附帶 Cookie 可降低 JavaScript 直接讀取憑證的風險，但需處理 `SameSite=None; Secure`、第三方 Cookie 封鎖、credentialed CORS、Origin 與 CSRF 防護，且與目前 Bearer/CORS 架構不相容。
+  - 現有有限效期 Bearer Token：只持久化伺服器簽發 Token，頁面重載後以 `Authorization` 呼叫 `/api/auth/me`；跨站請求不會自動附加 Bearer，維持現有明確 CORS／preflight 模式。
+- **決定：** 本次 bugfix 採有限效期 Bearer Token 的 localStorage 持久化；不保存密碼、不得以 localStorage 中的 user profile 作已登入判斷；必須每次初始化由 `/api/auth/me` 驗證，伺服器仍是身份權威。明確 401 才視為憑證失效；網路／非 401 錯誤保留 Token 並顯示可重試狀態；主動登出移除持久 Token。沿用目前 `src/auth.ts` 7 日 expiry，不新增永久／refresh Token。
+- **安全取捨：** localStorage 中的 Bearer Token 可被同源 XSS 讀取及重放，這是 Cookie 方案較強的地方；目前採用原因是 GitHub Pages/Azure 跨來源 Cookie 的瀏覽器限制與 CSRF/CORS 改動風險。本方案須保留既有 API Origin allowlist 與 Authorization CORS；仍需將 XSS 防護列為剩餘風險，不宣稱 localStorage 等同 HttpOnly Cookie。
+- **影響範圍：** 前端登入初始化、Token 寫入／清除、驗證狀態與重試 UI；不改 API Token 格式、expiry、CORS policy、Socket 房間恢復流程或資料庫。
+- **驗收條件：** 本機隔離測試確認有效 Token 重載後由 `/api/auth/me` 恢復；401 過期／竄改 Token 被清除並提示登入；網路錯誤保留 Token 且可重試；登出後重載不恢復；初始化期間顯示 loading。實測完成後更新狀態。
+- **狀態：** 已實作並由本機隔離／瀏覽器流程驗證；`npm run test:session` 11/11、`npm run test:phase1` 10/10、Build/Lint PASS。Browser delayed-success visual transition NOT_RUN；localStorage XSS 及無 server revoke 保留為風險。

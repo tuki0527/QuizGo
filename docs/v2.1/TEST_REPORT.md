@@ -80,3 +80,25 @@ Phase 1 首輪安全測試在全部功能斷言通過後，因測試 teardown �
 - Phase 1 舊 Live suite：NOT_RUN（需更新其 client 的 Bearer／Socket auth 才能代表 Phase 1 完整 regression）。
 - `npm audit`：FAIL，2 High；不是 Phase 1 程式測試。
 - Azure／MSSQL adapter、Browser E2E／截圖、正式 Pages／部署：NOT_RUN。
+
+## Session Persistence Bugfix — 2026-12-16
+
+| 項目 | 結果 | 指令／情境 | 說明 |
+|---|---|---|---|
+| TypeScript build | PASS | `npm run build` | 最終前端／測試修改後執行。 |
+| TypeScript lint | PASS | `npm run lint` | `tsc --noEmit`。 |
+| Session Persistence suite | PASS | `npm run test:session` | 11/11 檢查組；獨立 SQLite、臨時簽章 key 與隨機 localhost port。包含註冊／登入、有效／真正過期／竄改 Token、前端 restore、401 清除、fetch 失敗／503 保留 Token 及 retry、logout/reload、storage failure。最終 runner exit 0，獨立 DB/WAL/SHM 清理成功。 |
+| Phase 1 regression | PASS | `npm run test:phase1` | 10/10 檢查組；正常 auth、REST／Socket 授權、建房／加入／開始、固定骰拒絕、伺服器決定骰子。 |
+| Browser reload／reopen | PASS | localhost UI；臨時測試帳號登入後 reload 及同源新 tab | 兩者皆由 `/api/auth/me` 恢復 server user；只用本機 SQLite。 |
+| Browser invalid token | PASS | 將測試憑證改為無效值後 reload | API 401，顯示重新登入訊息、清除保存值、不顯示登入 user。有效簽章但過期 Token 另由專用 API suite 驗證為 401。 |
+| Browser network failure／retry | PASS | 攔截 `/api/auth/me` 並 abort；解除後按 retry | 畫面維持未驗證狀態、保留 Token；retry 後恢復 server user。 |
+| Browser logout／reload | PASS | 正常登出後檢查 localStorage 並 reload | Token 移除；reload 留在登入表單，不恢復 user。 |
+| Initialization loading | PASS（pending state）／NOT_RUN（延遲成功回應動畫連續性） | VM 驗證初始狀態 `checking`；Browser pending request snapshot 顯示 loading 且無登入表單 | Browser harness 兩次 delayed-response route fixture 未能完成回應；第一次走 10 秒 timeout 後顯示逾時並保留 Token，第二次維持 pending 後清除測試 route。沒有把 delayed success visual transition 報為 PASS。 |
+| 正式 API／Azure SQL／部署 | NOT_RUN | 依限制未連正式服務 | 所有測試僅使用 localhost 與本次專屬 temp SQLite。 |
+
+### Session Persistence 測試歷程與解讀
+
+- 專用 suite 首次遇測試 VM `renderIntroAuth` mock 的 `this` 綁定 TypeError；修正 harness 後所有 assertions 通過，但 Windows `EBUSY` 清理令 runner exit 1，整體當輪記為 FAIL。
+- 修正本次 runner teardown，沿用既有 Phase 1 runner 的 200ms handle-release wait 及有界 EBUSY retry；最終 suite exit 0、11/11 PASS。這只修本次新增 runner，不代表 Phase 8 舊 `verify_all.ts` EBUSY 已解決。
+- 一次摘要誤顯示 `11/10`，更正後再跑並確認 `11/11`；歷次錯誤及中間結果保留於 `AI_Work_Log/WORK_LOG.md`。
+- Dependency audit、MSSQL adapter、Browser 跨瀏覽器矩陣／截圖、正式 Pages／Azure 均未在本任務重跑；不可將其他階段既有 PASS 延伸為本任務驗證。
