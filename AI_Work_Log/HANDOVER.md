@@ -1,6 +1,6 @@
 # HANDOVER
 
-- 目前工作 Session：`qg-v21-session-persistence-20261216-215808`，Session Persistence bugfix 本機實作／測試完成，待建立本機 Commit 及使用者人工驗收；不代表開始 Phase 2。
+- 目前工作 Session：`qg-v21-session-persistence-20261216-215808`，Session Persistence bugfix 本機實作／測試完成，修正 commit `0e7b70b` 已建立，等待使用者人工驗收；不代表開始 Phase 2。
 - 使用者已於 2026-12-16 有條件驗收 Phase 0，正式授權 Phase 1；不得因授權而開始 Phase 2。
 - 開始狀態：指定 Repository／分支正確，Phase 0 commits `97b887b` 與 `59a26a1` 均在分支歷史，Node `v22.17.0`，工作樹乾淨。
 - Phase 1 實際修改：`server.ts` 多人 REST Bearer 身分及 room/game membership middleware、Socket handshake token／membership／identity guard／到期 disconnect／頻道切換清理；`templates/index.html` Pages 固定 API、本機限定覆寫、health 顯示／重試、Socket 附 Token；`src/gameEngine.ts` 固定骰僅 test flag 啟用；新增 `scripts/phase1_security.mjs` 與 `test:phase1` script；同步 Phase 1 docs／工作紀錄。
@@ -33,6 +33,6 @@
 - 記錄狀態：`ISSUE-003`／AUD-10 已標示本機驗證完成，`QG-V21-SESSION-PERSISTENCE` DONE；決策 D-20261216-V21-BUG-01 已記錄採用 finite Bearer Token localStorage 的取捨。
 - 實際修改：`templates/index.html` persistence／server validation／loading／401／retry／logout；新增 `scripts/session_persistence.mjs` 與 `npm run test:session`；更新 docs/v2.1 與 AI_Work_Log。沒有依賴安裝、lockfile 或後端 API/CORS／expiry 修改。
 - 最終測試：`npm run test:session` 11/11 PASS；`npm run test:phase1` 10/10 PASS；`npm run build`／`npm run lint` PASS。Browser localhost 登入 reload／新 tab、tampered 401、network abort 保留／retry、logout reload 通過；delayed success response visual transition NOT_RUN。
-- 尚待：最終 diff／敏感資料／Git status 核對及本機 Commit；完成後等待使用者人工驗收。
+- 尚待：無程式修改或測試待辦；本機紀錄 commit 後等待使用者人工驗收。
 - 風險：localStorage bearer 可被 same-origin XSS 讀取；Token 7 日後過期但無 refresh/revoke，logout 只清本機副本；完整對局重連 Phase 4；AUD-12 High dependency blocker 未解。
 - 禁止：Push、Merge、部署、正式 API／資料庫操作、Phase 2 其他重構。提交後停在人工驗收點。
