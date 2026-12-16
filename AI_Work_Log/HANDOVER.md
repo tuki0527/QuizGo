@@ -6,7 +6,7 @@
 - Phase 1 實際修改：`server.ts` 多人 REST Bearer 身分及 room/game membership middleware、Socket handshake token／membership／identity guard／到期 disconnect／頻道切換清理；`templates/index.html` Pages 固定 API、本機限定覆寫、health 顯示／重試、Socket 附 Token；`src/gameEngine.ts` 固定骰僅 test flag 啟用；新增 `scripts/phase1_security.mjs` 與 `test:phase1` script；同步 Phase 1 docs／工作紀錄。
 - Phase 1 最終驗證：Build PASS、Lint PASS、`npm run test:phase1` 10 組 PASS；legacy unit regression 在 `SKIP_SERVER_TESTS=1` 與隔離 SQLite/test-only dice flag 下 PASS。舊 Live suite NOT_RUN（舊 client 尚無 Token）；Azure／MSSQL adapter／Browser E2E／截圖 NOT_RUN。
 - 調查：npm audit 高風險涉及 `mssql@11.0.3`／`tedious@18.6.2`；兩筆 High 均關聯 GHSA-2mw9-3rwf-qwcg，影響 `tedious <=20.4.0`；畸形 packet-size 可能造成 Node event loop hang；修補版 `20.4.1`，Phase 1 audit 重查提議 `mssql@12.8.5` major，未盲目升級。Windows EBUSY runner 在 `finally` unlink 開啟 DB/WAL/SHM，未呼叫 `closeDb()`，待 Phase 8 修正。
-- 最新狀態：Phase 1 程式與文件完成，待最終 diff／secret 檢查及本機 Commit；完成後等待使用者人工驗收。禁止正式環境、Push、Merge、部署及進入 Phase 2。
+- 最新狀態：Phase 1 程式、測試、文件及本機 Commit `76a50ef` 完成，等待使用者人工驗收。Build/Lint/專用 10 組安全測試與 legacy unit regression PASS；AUD-12 High dependency findings 仍為 release blocker；AUD-16 teardown 根因已定位、待 Phase 8 修復。禁止正式環境、Push、Merge、部署及進入 Phase 2。
 
 - Session：`qg-20261215-224148`
 - Repo／分支：`tuki0527/QuizGo`／`fix/stability-security-v2.1`
