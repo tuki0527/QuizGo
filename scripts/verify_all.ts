@@ -720,14 +720,12 @@ async function runTests() {
     await apiJson(`/api/rooms/${code2}/ready`, 'POST', { player_id: users[0].player_id, is_ready: true });
     const lockedCity = await apiJson(`/api/rooms/${code2}/city`, 'POST', { player_id: users[0].player_id, city_id: 3 });
     assert.equal(lockedCity.status, 409);
-    await apiJson(`/api/rooms/${code2}/ready`, 'POST', { player_id: users[1].player_id, is_ready: true });
-    const nonHostStart = await apiJson(`/api/rooms/${code2}/start`, 'POST', { player_id: users[1].player_id });
-    assert.equal(nonHostStart.status, 403);
-
-    // Start 2-player game -> verify both sockets receive game_started
     sock2.clearEvents();
-    const start2 = await apiJson(`/api/rooms/${code2}/start`, 'POST', { player_id: users[0].player_id });
+    const start2 = await apiJson(`/api/rooms/${code2}/ready`, 'POST', { player_id: users[1].player_id, is_ready: true });
+    await new Promise((r) => setTimeout(r, 10600));
+    start2.data.game = (await apiJson(`/api/games/${code2}`)).data.game;
     assert.equal(start2.status, 200);
+    assert.ok(start2.data.game, '全員準備後應自動開局');
     await sock2.waitFor('game_started');
     let game2 = start2.data.game as GameState;
 
@@ -866,12 +864,14 @@ async function runTests() {
     assert.equal(newHostId, users[1].player_id, '房主應轉交給在線的 旅人2號');
 
     // Ready all 4 players & complete full 8 rounds!
-    for (const u of users) {
-      await apiJson(`/api/rooms/${code4}/ready`, 'POST', { player_id: u.player_id, is_ready: true });
-    }
     sockP2.clearEvents();
-    const start4 = await apiJson(`/api/rooms/${code4}/start`, 'POST', { player_id: newHostId });
+    let start4: any;
+    for (const u of users) {
+      start4 = await apiJson(`/api/rooms/${code4}/ready`, 'POST', { player_id: u.player_id, is_ready: true });
+    }
     assert.equal(start4.status, 200);
+      await new Promise((r) => setTimeout(r, 10600));
+      start4.data.game = (await apiJson(`/api/games/${code4}`)).data.game;
     await sockP2.waitFor('game_started');
     sockP2.close();
     let game4 = start4.data.game as GameState;
@@ -892,7 +892,8 @@ async function runTests() {
     await apiJson('/api/rooms/join', 'POST', { room_code: code3, player_id: users[2].player_id, player_name: users[2].nickname });
     await apiJson(`/api/rooms/${code3}/character`, 'POST', { player_id: users[1].player_id, char_id: 1 });
     await apiJson(`/api/rooms/${code3}/character`, 'POST', { player_id: users[2].player_id, char_id: 4 });
-    for (let i = 0; i < 3; i++) {
+    let start3: any;
+    for (let i = 0; i < 2; i++) {
       await apiJson(`/api/rooms/${code3}/ready`, 'POST', { player_id: users[i].player_id, is_ready: true });
     }
     const s3A = new SimpleSocketIOClient();
@@ -901,7 +902,9 @@ async function runTests() {
     await s3B.connect(BASE_URL);
     s3A.emit('join_room_channel', { room_code: code3, player_id: users[0].player_id });
     s3B.emit('join_room_channel', { room_code: code3, player_id: users[1].player_id });
-    const start3 = await apiJson(`/api/rooms/${code3}/start`, 'POST', { player_id: users[0].player_id });
+    start3 = await apiJson(`/api/rooms/${code3}/ready`, 'POST', { player_id: users[2].player_id, is_ready: true });
+    await new Promise((r) => setTimeout(r, 10600));
+    start3.data.game = (await apiJson(`/api/games/${code3}`)).data.game;
     assert.equal(start3.status, 200);
     assert.equal(start3.data.game.players.length, 3, '應支援 3 人開局');
     // Roll fixed_steps=2 in Taipei -> lands on pos 2 ('e' event tile!) -> verify both sockets see identical localized narrative!

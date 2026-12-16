@@ -38,6 +38,7 @@ export interface RoomStateView {
   city_locked: boolean;
   all_ready: boolean;
   can_start: boolean;
+  fill_bots: boolean;
   idle_warned: boolean;
   idle_remaining_seconds: number;
   insufficient_deadline: number | null;
@@ -113,6 +114,9 @@ export class RoomManager {
   rules: GameConfig['configurable_rules'];
   characters: GameConfig['characters'];
   cities: GameConfig['cities'];
+
+  // 開啟「電腦遞補」的房號（僅存記憶體，伺服器重啟後需重新勾選）
+  private botFillRooms = new Set<string>();
 
   constructor() {
     this.gameConfig = loadGameConfig();
@@ -197,6 +201,7 @@ export class RoomManager {
     return {
       room_id: room.room_id,
       room_code: room.room_code,
+      fill_bots: this.botFillRooms.has(room.room_code),
       host_player_id: room.host_player_id,
       selected_city: Number(room.selected_city),
       city_name: this.cities[Number(room.selected_city)]?.name || '臺北市',
@@ -415,6 +420,49 @@ export class RoomManager {
 
       const refreshed = (await this.getRoomRow(room.room_code))!;
       return this.buildRoomState(refreshed, await this.getRoomPlayers(room.room_id), ts);
+    });
+  }
+
+  /** 滿員倒數結束：補上未選的角色並設為準備，回傳房主 ID */
+  readyAllIfFull(roomCode: string): Promise<string | null> {
+    return runExclusive(async () => {
+      const db = getDb();
+      const room = await this.getRoomRow(roomCode);
+      if (!room || room.room_status !== 'waiting') return null;
+      const players = await this.getRoomPlayers(room.room_id);
+      if (players.length < Number(room.max_players)) return null;
+      const used = new Set(players.map((p) => p.selected_character));
+      for (const p of players) {
+        let c = p.selected_character;
+        if (c === null) {
+          c = this.characters.findIndex((_, i) => !used.has(i));
+          used.add(c);
+        }
+        await db.run('UPDATE room_players SET selected_character = ?, is_ready = 1 WHERE id = ?', [c, p.id]);
+      }
+      return room.host_player_id;
+    });
+  }
+
+  setFillBots(roomCode: string, playerId: string, enabled: boolean): Promise<RoomStateView> {
+    return runExclusive(async () => {
+      const db = getDb();
+      const room = await this.getRoomRow(roomCode);
+      if (!room || room.room_status !== 'waiting') {
+        throw new RoomError('房間目前無法變更設定', 400);
+      }
+      if (room.host_player_id !== playerId) {
+        throw new RoomError('僅房主可以設定電腦遞補', 403);
+      }
+      if (enabled) this.botFillRooms.add(room.room_code);
+      else this.botFillRooms.delete(room.room_code);
+      // 規則改變後，所有人需重新按準備
+      await db.run('UPDATE room_players SET is_ready = 0 WHERE room_id = ?', [room.room_id]);
+      await db.run('UPDATE game_rooms SET last_active_at = ?, idle_warned = 0 WHERE room_id = ?', [
+        Date.now() / 1000,
+        room.room_id,
+      ]);
+      return this.buildRoomState(room, await this.getRoomPlayers(room.room_id));
     });
   }
 
@@ -637,6 +685,26 @@ export class RoomManager {
           is_host: Boolean(p.is_host),
         })),
       };
+
+      if (this.botFillRooms.has(room.room_code)) {
+        const used = new Set(initialState.players.map((p) => p.char_id));
+        const names = ['電腦小安', '電腦小美', '電腦阿豪'];
+        for (let n = 0; initialState.players.length < Number(room.max_players); n++) {
+          const charId = this.characters.findIndex((_, i) => !used.has(i));
+          used.add(charId);
+          const botId = `bot:${n + 1}`;
+          initialState.players.push({
+            player_id: botId,
+            player_name: names[n],
+            char_id: charId,
+            pos: 0,
+            coins: Number(this.gameConfig.economy.initial_coins),
+            score: 0,
+            is_host: false,
+          });
+          initialState.turn_order.push(botId);
+        }
+      }
 
       const gameId = await db.transaction(async (tx) => {
         await tx.run(

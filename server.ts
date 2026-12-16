@@ -152,7 +152,7 @@ function ensureBackgroundLoop(): void {
           io.to(code).emit('room_closed', ev);
         }
       }
-      for (const pubGame of gameEngine.processTimeouts()) {
+      for (const pubGame of [...gameEngine.processBots(), ...gameEngine.processTimeouts()]) {
         io.to(pubGame.room_code).emit('game_state', pubGame);
       }
     } catch (err) {
@@ -528,6 +528,7 @@ app.post('/api/rooms/join', async (req: Request, res: Response, next: NextFuncti
     }
     const room = await roomManager.joinRoom(roomCode, playerId, playerName);
     io.to(room.room_code).emit('room_state', room);
+    setTimeout(() => startCountdownIfFull(room.room_code, room.current_player_count, room.max_players), 800);
     res.json({ ok: true, room });
   } catch (err) {
     next(err);
@@ -570,6 +571,74 @@ app.post('/api/rooms/:roomCode/ready', async (req: Request, res: Response, next:
     const playerId = resolveAuthorizedPlayerId(req, data.player_id);
     const isReady = Boolean(data.is_ready ?? true);
     const room = await roomManager.setReady(String(req.params.roomCode || ''), playerId, isReady);
+    io.to(room.room_code).emit('room_state', room);
+    // 全員準備完成（至少 2 位真人）→ 倒數 10 秒後開局；有人取消準備則中止倒數
+    if (room.all_ready) startCountdown(room.room_code, false);
+    else if (!isReady) cancelCountdown(room.room_code);
+    res.json({ ok: true, room });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/games/:roomCode/auto', (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const playerId = resolveAuthorizedPlayerId(req, req.body?.player_id);
+    const game = gameEngine.setAuto(String(req.params.roomCode || ''), playerId, Boolean(req.body?.enabled));
+    io.to(game.room_code).emit('game_state', game);
+    res.json({ ok: true, game });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const countdowns = new Map<string, { timer: NodeJS.Timeout; full: boolean }>();
+function cancelCountdown(code: string): void {
+  const cd = countdowns.get(code);
+  // 滿 4 人的倒數不因取消準備而中止
+  if (!cd || cd.full) return;
+  clearTimeout(cd.timer);
+  countdowns.delete(code);
+  io.to(code).emit('countdown_cancel', {});
+}
+
+function startCountdown(code: string, full: boolean): void {
+  const running = countdowns.get(code);
+  if (running) {
+    running.full = running.full || full;
+    return;
+  }
+  const timer = setTimeout(async () => {
+    const isFull = countdowns.get(code)?.full;
+    countdowns.delete(code);
+    try {
+      if (isFull) await roomManager.readyAllIfFull(code);
+      const state = await roomManager.getRoomState(code);
+      if (state.room_status !== 'waiting' || !state.all_ready) {
+        io.to(code).emit('countdown_cancel', {});
+        return;
+      }
+      const started = await roomManager.startGame(code, state.host_player_id);
+      const game = gameEngine.registerStartedGame(code, started.gameState);
+      io.to(code).emit('room_state', started.room);
+      io.to(code).emit('game_started', { room: started.room, game });
+    } catch (err) {
+      console.warn('Countdown start failed:', err);
+    }
+  }, 10000);
+  countdowns.set(code, { timer, full });
+  io.to(code).emit('start_countdown', { seconds: 10, full });
+}
+
+function startCountdownIfFull(code: string, count: number, max: number): void {
+  if (count >= max) startCountdown(code, true);
+}
+
+app.post('/api/rooms/:roomCode/fill_bots', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const data = req.body || {};
+    const playerId = resolveAuthorizedPlayerId(req, data.player_id);
+    const room = await roomManager.setFillBots(String(req.params.roomCode || ''), playerId, Boolean(data.enabled));
     io.to(room.room_code).emit('room_state', room);
     res.json({ ok: true, room });
   } catch (err) {
@@ -871,6 +940,15 @@ io.on('connection', (socket) => {
     const info = sidMap.get(socket.id);
     sidMap.delete(socket.id);
     if (!info) return;
+    setTimeout(() => {
+      const back = [...sidMap.values()].some((v) => v.roomCode === info.roomCode && v.playerId === info.playerId);
+      if (back) return;
+      try {
+        io.to(info.roomCode).emit('game_state', gameEngine.setAuto(info.roomCode, info.playerId, true));
+      } catch (_) {
+        // 房間尚未開局，不需代打
+      }
+    }, 10000);
     try {
       const { room, notice } = await roomManager.handleDisconnect(info.roomCode, info.playerId);
       if (room) {

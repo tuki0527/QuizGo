@@ -490,14 +490,27 @@ export class GameEngine {
     state.pending_duel = null;
     state.pending_merchant = null;
 
-    const nxt = (state.current_turn_idx + 1) % state.players.length;
-    if (nxt === 0) {
-      state.round += 1;
-    }
-    if (state.round > state.max_rounds) {
+    // 城市幣歸零且沒有任何可變賣的領地 → 破產出局
+    state.players.forEach((p: any, i) => {
+      if (!p.out && p.coins <= 0 && !state.owners.some((o) => o.o === i && o.l > 0)) {
+        p.out = true;
+        this.recordEvent(state, p.player_id, 'bankrupt', `💥 ${p.player_name} 破產出局！`);
+        p.player_name += '（出局）';
+      }
+    });
+    const n = state.players.length;
+    let nxt = state.current_turn_idx;
+    do {
+      nxt = (nxt + 1) % n;
+      if (nxt === 0) state.round += 1;
+    } while ((state.players[nxt] as any).out && state.players.some((p: any) => !p.out));
+    if (state.round > state.max_rounds || state.players.filter((p: any) => !p.out).length <= 1) {
       state.phase = 'ended';
       state.phase_deadline = null;
       state.rankings = this.computeRankings(state);
+      const gone = new Set(state.players.filter((p: any) => p.out).map((p) => p.player_id));
+      state.rankings.sort((a, b) => Number(gone.has(a.player_id)) - Number(gone.has(b.player_id)));
+      state.rankings.forEach((r, i) => (r.rank = i + 1));
       this.saveResults(state);
       return;
     }
@@ -756,7 +769,7 @@ export class GameEngine {
         }
       }
     } else if (tile.t === 'f') {
-      const opponents = state.players.filter((_, i) => i !== pIdx);
+      const opponents = state.players.filter((p: any, i) => i !== pIdx && !p.out);
       if (!cp.card && Math.random() < 0.45) {
         state.phase = 'wait_merchant';
         state.pending_merchant = { cost: 50, cards: Object.values(CARDS_META) };
@@ -984,7 +997,7 @@ export class GameEngine {
       }
     } else {
       cp.streak = 0;
-      const msg = `❌ ${cp.player_name} 在「${pq.tile_name}」答錯了（正解：${correctTxt}）`;
+      const msg = `❌ ${cp.player_name} 在「${pq.tile_name}」答錯了`;
       this.recordEvent(state, playerId, 'answer_wrong', msg);
       state.last_action = {
         type: 'answer_result',
@@ -1300,6 +1313,82 @@ export class GameEngine {
       }
     }
     return { roomCode: null, game: null };
+  }
+
+  /** 電腦玩家行動：每次呼叫、每一局最多做一個動作 */
+  private autoPlayers = new Set<string>();
+  private waiting = new Map<string, { seq: number; since: number }>();
+
+  setAuto(roomCode: string, playerId: string, enabled: boolean): GameState {
+    const state = this.loadGame(roomCode);
+    const key = `${state.room_code}|${playerId}`;
+    if (enabled) this.autoPlayers.add(key);
+    else this.autoPlayers.delete(key);
+    this.waiting.delete(state.room_code);
+    (state as any).auto_players = state.players
+      .map((p) => p.player_id)
+      .filter((id) => this.autoPlayers.has(`${state.room_code}|${id}`));
+    state.seq += 1;
+    return this.getPublicState(roomCode);
+  }
+
+  processBots(): GameState[] {
+    const updated: GameState[] = [];
+    const prefix = `${getDbIdentity()}::`;
+    const isBotIn = (code: string, id: string) =>
+      id.startsWith('bot:') || this.autoPlayers.has(`${code}|${id}`);
+    for (const [key, cached] of this.games) {
+      if (!key.startsWith(prefix) || cached.phase === 'ended') continue;
+      const code = key.slice(prefix.length);
+      const st = this.loadGame(code);
+      const isBot = (id: string) => isBotIn(st.room_code, id);
+      // 擲骰前閒置超過 10 秒 → 自動代打
+      const w = this.waiting.get(st.room_code);
+      if (!w || w.seq !== st.seq) {
+        this.waiting.set(st.room_code, { seq: st.seq, since: Date.now() });
+      } else if (st.phase === 'wait_roll' && Date.now() - w.since >= 10000) {
+        const idle = this.curPlayer(st).player_id;
+        if (!isBot(idle)) updated.push(this.setAuto(code, idle, true));
+      }
+      const guess = () => Math.floor(Math.random() * 4);
+      try {
+        if (st.phase === 'wait_duel' && st.pending_duel) {
+          const pd = st.pending_duel;
+          const bot = [pd.challenger_id, pd.opponent_id].find((id) => isBot(id) && !pd.answers[id]);
+          if (bot) {
+            this.submitDuelAnswer(code, bot, guess());
+            updated.push(this.getPublicState(code));
+          }
+          continue;
+        }
+        const cp = this.curPlayer(st);
+        const pid = cp.player_id;
+        if (!isBot(pid)) continue;
+        if (st.phase === 'wait_roll') {
+          updated.push(this.rollDice(code, pid));
+        } else if (st.phase === 'wait_question' && st.pending_question) {
+          // 電腦答對率約 50%
+          const c = st.pending_question.correct_index ?? 0;
+          const right = Math.random() < 0.5 ? c : (c + 1 + Math.floor(Math.random() * 3)) % 4;
+          updated.push(this.submitAnswer(code, pid, right));
+        } else if (st.phase === 'wait_buy' || st.phase === 'wait_upgrade') {
+          const cost = Number(st.pending_property?.cost ?? 0);
+          updated.push(this.confirmProperty(code, pid, cp.coins >= cost));
+        } else if (st.phase === 'wait_toll_choice') {
+          updated.push(this.resolveTollPay(code, pid));
+        } else if (st.phase === 'wait_displacement_choice') {
+          updated.push(this.resolveDisplacementAccept(code, pid));
+        } else if (st.phase === 'wait_event_choice' && st.pending_event) {
+          const i = st.pending_event.choices.findIndex((c) => cp.coins >= c.cost);
+          updated.push(this.chooseEvent(code, pid, Math.max(0, i)));
+        } else if (st.phase === 'wait_merchant') {
+          updated.push(this.resolveMerchant(code, pid, false));
+        }
+      } catch (err) {
+        console.warn('Bot action failed:', err);
+      }
+    }
+    return updated;
   }
 
   processTimeouts(now?: number): GameState[] {

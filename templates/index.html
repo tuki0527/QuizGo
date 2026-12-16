@@ -3478,6 +3478,10 @@
       }
       isAutoBot = !isAutoBot;
       updateAutoModeUI();
+      if (isOnline) {
+        try { await apiPost(`/api/games/${roomCode}/auto`, { player_id: myPlayerId, enabled: isAutoBot }); } catch (e) { }
+        return;
+      }
       addLog(isAutoBot ? '🤖 已切換為電腦自動代打模式。' : '🎮 已切回手動遊玩模式！');
       if (isAutoBot && pendingRoll) {
         clearInterval(window._rollCountdownIv);
@@ -5243,7 +5247,7 @@
       <div class="p-av" style="background:${cch.color}">${cch.emoji}</div>
       <div>
         <b>輪到 ${esc(cp.name)}${cp.isMe ? '（你）' : ''}</b>
-        <small>${cp.isMe ? '你的回合・請擲骰前進' : '電腦玩家行動中…'}</small>
+        <small>${cp.isMe ? '你的回合・請擲骰前進' : (isOnline && !String(cp.player_id).startsWith('bot:') ? '等待對手行動中…' : '電腦玩家行動中…')}</small>
       </div>`;
         const turnKey = `${round}-${cur}`;
         if (lastTurnKey !== turnKey) {
@@ -6338,11 +6342,7 @@
             <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">
               ${(s.by_difficulty || []).map(d => `<span style="background:#fff;padding:5px 10px;border-radius:8px;border:1px solid #E2E8F0">${diffName(d.difficulty)}：${d.correct}/${d.total}（${d.accuracy_rate}%）</span>`).join('')}
             </div>
-          </div>
-          ${(s.recent_answers && s.recent_answers.length) ? `<div class="event-box" style="font-size:12px;padding:8px 10px;max-height:140px;overflow-y:auto">
-            <b>📝 最近作答紀錄</b>
-            ${s.recent_answers.slice(0, 8).map(a => `<div style="padding:4px 0;border-bottom:1px dashed #E2E8F0">${a.is_correct ? '✅' : '❌'} [${esc(a.city_name)}・${esc(a.tile_name)}] ${esc(a.question_prompt.slice(0, 28))}…</div>`).join('')}
-          </div>` : ''}`;
+          </div>`;
 
         const historyHTML = h.length
           ? `<div style="max-height:310px;overflow-y:auto">${h.map(item => `
@@ -6380,12 +6380,10 @@
       <div class="auth-welcome"><span>👋 歡迎回來，${esc(authUser.nickname)}</span><button type="button" class="mp-mini-btn" id="btn-logout">登出</button></div>
       <div style="display:flex;gap:8px;flex-direction:column">
         <button class="btn-3d btn-roll intro-go" id="btn-intro-go" style="width:100%;padding:13px 20px;font-size:18px">🚀 踏上冒險旅程</button>
-        <button type="button" class="mp-mini-btn" id="btn-open-records" style="width:100%;padding:8px 12px;font-size:13.5px">📊 查看個人歷史對局與答題統計</button>
       </div>
     </div>`;
         $('#btn-logout').onclick = () => { setAuthSession(null, ''); renderIntroAuth(); };
         $('#btn-intro-go').onclick = () => { introDone = true; showCharSelect(); };
-        $('#btn-open-records').onclick = () => openRecordsModal('stats');
         return;
       }
       if (!hasLiveBackend()) {
@@ -6548,8 +6546,21 @@
         if (!data || !data.game) return;
         enterMultiplayerMatch(data.game);
       });
+      mpSocket.on('countdown_cancel', () => { if (window._cdStop) window._cdStop(); });
+      mpSocket.on('start_countdown', data => {
+        let left = data.seconds;
+        if (window._cdStop) window._cdStop();
+        const box = document.createElement('div');
+        box.style.cssText = 'position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:99999;background:#1E293B;color:#fff;padding:10px 20px;border-radius:999px;font-weight:900';
+        document.body.appendChild(box);
+        let iv = null;
+        window._cdStop = () => { clearInterval(iv); box.remove(); window._cdStop = null; };
+        const tick = () => { box.textContent = `${data.full ? '👥 已滿 4 人' : '✅ 全員準備完成'}，${left} 秒後開始遊戲`; if (left-- <= 0 && window._cdStop) window._cdStop(); };
+        iv = setInterval(tick, 1000); tick();
+      });
       mpSocket.on('game_state', game => {
         if (!game || !isOnline) return;
+        if (game.auto_players) { isAutoBot = game.auto_players.includes(myPlayerId); updateAutoModeUI(); }
         syncMultiplayerGame(game);
       });
       mpSocket.on('game_rematch', data => {
@@ -6668,6 +6679,16 @@
         myChar = nextIdx; setPreviewCharacter(myChar); charBurst = 1;
         document.querySelectorAll('.char-card').forEach(x => x.classList.toggle('sel', x === b)); info(); SFX.coin && SFX.coin();
       });
+      // 選角倒數 20 秒，時間到自動確認目前角色
+      if (!window._charIv && (mpRoom || pendingInviteCode)) {
+        let left = 20;
+        window._charIv = setInterval(() => {
+          const btn = $('#btn-char-ok');
+          if (flowStage !== 'char' || !btn) { clearInterval(window._charIv); window._charIv = null; return; }
+          btn.textContent = `⭐ 確認角色（${--left} 秒）❯`;
+          if (left <= 0) { clearInterval(window._charIv); window._charIv = null; btn.click(); }
+        }, 1000);
+      }
       let busy = false;
       $('#btn-char-ok').onclick = async () => {
         if (busy) return; busy = true;
@@ -6794,11 +6815,11 @@
         } else if (!mpRoom.can_start) {
           startLabel = roomPlayers.length < (mpRoom.min_players || 2)
             ? `⏳ 需至少 ${mpRoom.min_players || 2} 位真人玩家加入`
-            : '⏳ 需所有玩家選角並按下「準備」';
+            : '⏳ 全員按下「準備」後自動開局';
           startDisabled = true;
         } else {
-          startLabel = `🚀 房主開始「${city.name}」多人冒險！`;
-          startDisabled = false;
+          startLabel = '🚀 即將自動開局…';
+          startDisabled = true;
         }
       }
 
@@ -6826,7 +6847,11 @@
         </div>
         ${mpIdleWarn ? `<div class="mp-warn">⚠️ ${esc(mpIdleWarn)}</div>` : ''}
         ${mpNotice ? `<div class="mp-lock-tip">📢 ${esc(mpNotice)}</div>` : ''}
-        ${mpRoom.insufficient_remaining_seconds !== null && mpRoom.insufficient_remaining_seconds !== undefined ? `<div class="mp-warn">⏳ 目前僅 1 位玩家，若無人加入將於 ${mpRoom.insufficient_remaining_seconds} 秒後自動關閉房間</div>` : ''}
+        ${mpRoom.insufficient_remaining_seconds !== null && mpRoom.insufficient_remaining_seconds !== undefined ? `<div class="mp-warn">⏳ 目前僅 1 位玩家，若無人加入將於 ${(t => t >= 60 ? (t % 60 ? `${Math.floor(t / 60)} 分 ${t % 60} 秒` : (t === 120 ? '兩分鐘' : `${t / 60} 分鐘`)) : `${t} 秒`)(mpRoom.insufficient_remaining_seconds)}後自動關閉房間</div>` : ''}
+        <label style="display:flex;gap:6px;align-items:center;margin:6px 0">
+          <input type="checkbox" id="chk-fill-bots" ${mpRoom.fill_bots ? 'checked' : ''} ${amHost ? '' : 'disabled'}>
+          🤖 空位由電腦玩家遞補（房主設定）
+        </label>
         <button class="btn-3d ${meInRoom && meInRoom.is_ready ? 'btn-sub' : 'btn-sky'}" id="btn-ready-toggle" style="width:100%;margin:6px 0;padding:8px">
           ${meInRoom && meInRoom.is_ready ? '🔄 取消準備' : '✅ 按下準備'}
         </button>
@@ -6946,13 +6971,24 @@
       const step1Pill = document.querySelector('.flow-steps .fs[data-step="1"]');
       if (step1Pill) step1Pill.onclick = () => { saveName(); showCharSelect(); };
 
+      const chkBots = $('#chk-fill-bots');
+      if (chkBots) chkBots.onchange = async () => {
+        try {
+          const res = await apiPost(`/api/rooms/${mpRoom.room_code}/fill_bots`, { player_id: myPlayerId, enabled: chkBots.checked });
+          mpRoom = res.room;
+        } catch (err) {
+          await showModal(`<h3>⚠️ 無法變更設定</h3><div class="event-box">${esc(err.message)}</div>`, ['確定']);
+        }
+        openLobby();
+      };
+
       const btnReady = $('#btn-ready-toggle');
       if (btnReady) btnReady.onclick = async () => {
         const nextReady = !(meInRoom && meInRoom.is_ready);
         try {
           const res = await apiPost(`/api/rooms/${mpRoom.room_code}/ready`, { player_id: myPlayerId, is_ready: nextReady });
           mpRoom = res.room;
-          openLobby();
+          if (!res.game) openLobby();
         } catch (err) {
           await showModal(`<h3>⚠️ 無法切換準備狀態</h3><div class="event-box">${esc(err.message)}</div>`, ['確定']);
         }
@@ -7008,6 +7044,10 @@
 
     async function syncMultiplayerGame(game) {
       if (!game || (game.seq && game.seq <= mpLastSeq)) return;
+      const prev = mpGame, pd0 = prev && prev.pending_duel;
+      const wasMine = !!prev && !isAutoBot && (
+        (prev.phase === 'wait_question' && prev.players[prev.current_turn_idx]?.player_id === myPlayerId) ||
+        (prev.phase === 'wait_duel' && !!pd0 && (pd0.challenger_id === myPlayerId || pd0.opponent_id === myPlayerId)));
       mpGame = game;
       mpLastSeq = game.seq || (mpLastSeq + 1);
       cityIdx = game.city_id;
@@ -7082,7 +7122,7 @@
 
       if (game.phase === 'wait_roll') {
         const la = game.last_action || {};
-        const showExplainResult = la && la.explanation && (
+        const showExplainResult = wasMine && la && la.explanation && (
           (la.type === 'answer_result' && la.ok === false) ||
           la.type === 'duel_result'
         );
@@ -7094,8 +7134,12 @@
           : (la.type === 'event_result' && la.desc)
             ? `${la.message} — ${la.desc}`
             : (isMyTurn ? '點擊右側「🎲 擲骰前進」開始本回合' : (la.message || '等待對手行動中…'));
-        if (wasAnswering && showExplainResult) {
-          m.dataset.mpPhase = 'wait_roll';
+        // 只有剛剛親自作答、且下一個不是自己擲骰時，才短暫顯示解析
+        if (wasAnswering && showExplainResult && !isMyTurn) {
+          m.dataset.mpPhase = 'result';
+          setTimeout(() => {
+            if (m.dataset.mpPhase === 'result' && $('#mp-exp-ok')) { m.hidden = true; m.classList.remove('nonblock'); }
+          }, 4000);
           m.classList.add('nonblock');
           m.innerHTML = `<div class="modal-card" style="max-width:440px">
             <h3>${la.type === 'duel_result' ? '⚔️ 對決結果與解析' : '❌ 答錯了｜知識解析'}</h3>
@@ -7269,7 +7313,7 @@
 
       if (game.phase === 'ended' && game.rankings) {
         SFX.ok && SFX.ok();
-        await showModal(
+        const endPick = await showModal(
           `<h2>🏆 8 回合結束｜最終頒獎台</h2>
        ${game.rankings.map((r, i) => {
             const aw = r.title_name || ['城市知識領主', '博學冒險家', '城市探索菁英', '潛力新星旅人'][i] || '城市旅人';
@@ -7279,9 +7323,16 @@
          <small style="color:var(--mut);font-weight:700">⭐ 知識分 ${r.score} ＋ 🏠 領地分 ${r.land_pts} ＋ 💰 資產折算 ${r.asset_pts} 分（剩餘 ${r.coins} 幣）</small>
        </div>`;
           }).join('')}`,
-          ['🔄 再來一局（返回大廳）']
+          ['🔄 再來一局', '🏠 回到大廳']
         );
-        try { await apiPost(`/api/games/${roomCode}/rematch`, { player_id: myPlayerId }); } catch (e) { }
+        if (endPick === 1) {
+          try { await apiPost(`/api/rooms/${roomCode}/leave`, { player_id: myPlayerId }); } catch (e) { }
+          leaveSocketChannel(roomCode);
+          mpRoom = null; mpGame = null; mpLastSeq = 0; started = false; isOnline = false; isHost = true; roomCode = '';
+          openLobby();
+        } else {
+          try { await apiPost(`/api/games/${roomCode}/rematch`, { player_id: myPlayerId }); } catch (e) { }
+        }
         return;
       }
 
