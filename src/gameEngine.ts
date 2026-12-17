@@ -1332,6 +1332,18 @@ export class GameEngine {
     return this.getPublicState(roomCode);
   }
 
+  /** 回傳剛結束、尚未啟動結算倒數的對局（每局只回傳一次） */
+  takeNewlyEnded(): { code: string; playerIds: string[] }[] {
+    const prefix = `${getDbIdentity()}::`;
+    const out: { code: string; playerIds: string[] }[] = [];
+    for (const [key, st] of this.games) {
+      if (!key.startsWith(prefix) || st.phase !== 'ended' || (st as any).end_handled) continue;
+      (st as any).end_handled = true;
+      out.push({ code: st.room_code, playerIds: st.players.map((p) => p.player_id) });
+    }
+    return out;
+  }
+
   processBots(): GameState[] {
     const updated: GameState[] = [];
     const prefix = `${getDbIdentity()}::`;

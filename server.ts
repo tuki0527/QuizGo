@@ -152,6 +152,7 @@ function ensureBackgroundLoop(): void {
           io.to(code).emit('room_closed', ev);
         }
       }
+      for (const ended of gameEngine.takeNewlyEnded()) openEndWindow(ended.code, ended.playerIds);
       for (const pubGame of [...gameEngine.processBots(), ...gameEngine.processTimeouts()]) {
         io.to(pubGame.room_code).emit('game_state', pubGame);
       }
@@ -171,6 +172,15 @@ function currentUserFromHeader(req: Request): AuthUser | null {
   return null;
 }
 
+/** 帳號（u_N）與電腦玩家（bot:N）的識別碼，不接受未帶 Token 的請求自行宣稱 */
+function guestPlayerId(raw: unknown): string {
+  const pid = String(raw || '').trim();
+  if (/^(u_\d+|bot:)/.test(pid)) {
+    throw new AuthError('此玩家身分需要登入驗證', 401);
+  }
+  return pid;
+}
+
 function resolveAuthorizedPlayerId(req: Request, rawBodyPlayerId: unknown): string {
   const authHeader = req.headers.authorization || '';
   const bodyPid = String(rawBodyPlayerId || '').trim();
@@ -184,7 +194,7 @@ function resolveAuthorizedPlayerId(req: Request, rawBodyPlayerId: unknown): stri
     }
     return authUser.player_id;
   }
-  return bodyPid;
+  return guestPlayerId(bodyPid);
 }
 
 const INDEX_HTML_PATH = path.join(process.cwd(), 'templates', 'index.html');
@@ -494,7 +504,7 @@ app.post('/api/rooms', async (req: Request, res: Response, next: NextFunction) =
     ensureBackgroundLoop();
     const data = req.body || {};
     const authUser = currentUserFromHeader(req);
-    const playerId = authUser ? authUser.player_id : String(data.player_id || '').trim();
+    const playerId = authUser ? authUser.player_id : guestPlayerId(data.player_id);
     const playerName = authUser ? authUser.nickname : String(data.player_name || '').trim();
     if (!playerId) {
       res.status(400).json({ ok: false, error: '缺少 player_id' });
@@ -520,7 +530,7 @@ app.post('/api/rooms/join', async (req: Request, res: Response, next: NextFuncti
       .trim()
       .toUpperCase();
     const authUser = currentUserFromHeader(req);
-    const playerId = authUser ? authUser.player_id : String(data.player_id || '').trim();
+    const playerId = authUser ? authUser.player_id : guestPlayerId(data.player_id);
     const playerName = authUser ? authUser.nickname : String(data.player_name || '').trim();
     if (!roomCode || !playerId) {
       res.status(400).json({ ok: false, error: '請輸入房號與玩家識別碼' });
@@ -591,6 +601,31 @@ app.post('/api/games/:roomCode/auto', (req: Request, res: Response, next: NextFu
     next(err);
   }
 });
+
+/** 結算頁 20 秒內沒有按任何按鈕的玩家移出房間；全部沒按則房間解散 */
+const endWindows = new Map<string, { responded: Set<string>; rematched: boolean }>();
+function openEndWindow(code: string, playerIds: string[]): void {
+  const win = { responded: new Set<string>(), rematched: false };
+  endWindows.set(code, win);
+  setTimeout(async () => {
+    if (endWindows.get(code) !== win) return;
+    endWindows.delete(code);
+    for (const pid of playerIds) {
+      if (pid.startsWith('bot:') || win.responded.has(pid)) continue;
+      try {
+        const { room } = await roomManager.leaveRoom(code, pid);
+        if (!room) continue;
+        if (room.room_status === 'closed') {
+          io.to(code).emit('room_closed', { room_code: code, reason: 'idle', message: '結算逾時，房間已解散' });
+        } else {
+          io.to(code).emit('room_state', room);
+        }
+      } catch (err) {
+        console.warn('End window cleanup failed:', err);
+      }
+    }
+  }, 22000);
+}
 
 const countdowns = new Map<string, { timer: NodeJS.Timeout; full: boolean }>();
 function cancelCountdown(code: string): void {
@@ -679,6 +714,7 @@ app.post('/api/rooms/:roomCode/leave', async (req: Request, res: Response, next:
   try {
     const data = req.body || {};
     const playerId = resolveAuthorizedPlayerId(req, data.player_id);
+    endWindows.get(String(req.params.roomCode || '').toUpperCase())?.responded.add(playerId);
     const { room, notice } = await roomManager.leaveRoom(String(req.params.roomCode || ''), playerId);
     if (room) {
       if (room.room_status === 'closed') {
@@ -865,7 +901,13 @@ app.post('/api/games/:roomCode/rematch', async (req: Request, res: Response, nex
     const data = req.body || {};
     const playerId = resolveAuthorizedPlayerId(req, data.player_id);
     const roomCode = String(req.params.roomCode || '');
-    const result = gameEngine.rematch(roomCode, playerId);
+    const win = endWindows.get(roomCode.toUpperCase());
+    win?.responded.add(playerId);
+    // 只有第一位按「再來一局」的人需要重置房間，避免蓋掉別人已按的準備
+    const result = win?.rematched
+      ? { ok: true as const, room_code: roomCode.toUpperCase() }
+      : gameEngine.rematch(roomCode, playerId);
+    if (win) win.rematched = true;
     const room = await roomManager.getRoomState(roomCode);
     io.to(room.room_code).emit('room_state', room);
     io.to(room.room_code).emit('game_rematch', { room });

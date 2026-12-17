@@ -22,6 +22,8 @@ function cleanupDbFiles(dbPath: string) {
   }
 }
 
+const testTokens = new Map<string, string>();
+
 async function apiJson(
   url: string,
   method = 'GET',
@@ -30,13 +32,15 @@ async function apiJson(
 ): Promise<{ status: number; data: Record<string, any> }> {
   const headers: Record<string, string> = {};
   if (body !== undefined) headers['Content-Type'] = 'application/json';
-  if (token) headers['Authorization'] = `Bearer ${token}`;
+  const auth = token || testTokens.get(String((body as any)?.player_id || ''));
+  if (auth) headers['Authorization'] = `Bearer ${auth}`;
   const res = await fetch(`${BASE_URL}${url}`, {
     method,
     headers,
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   const data = (await res.json()) as Record<string, any>;
+  if (data.token && data.user?.player_id) testTokens.set(data.user.player_id, data.token);
   return { status: res.status, data };
 }
 
@@ -674,6 +678,12 @@ async function runTests() {
         token: regData.token,
       });
     }
+    for (const u of users) testTokens.set(u.player_id, u.token);
+
+    // 冒用帳號身分（不帶 Token）必須被拒絕
+    const spoof = await apiJson('/api/rooms', 'POST', { player_id: 'u_999999', player_name: 'x' });
+    assert.equal(spoof.status, 401);
+
     // Duplicate user & wrong password rejection
     const dupReg = await apiJson('/api/auth/register', 'POST', {
       username: users[0].username,
