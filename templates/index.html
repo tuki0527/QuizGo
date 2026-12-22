@@ -4,6 +4,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
   <title>QuizGo｜3D 臺灣城市冒險桌遊</title>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@500;700;900&display=swap">
   <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
@@ -3318,6 +3320,943 @@
         width: auto
       }
     }
+
+    /* =====================================================================
+   QuizGo 手機橫式版
+   - 橫式手機：棋盤滿版，玩家卡／資訊／操作鈕浮在棋盤上
+   - 直式手機：顯示「請轉為橫式」提示（登入頁除外）
+   - 平板與桌機沿用原版面
+   ===================================================================== */
+    #three-canvas,
+    #char-3d-box {
+      touch-action: none
+    }
+
+    button {
+      touch-action: manipulation
+    }
+
+    .modal-card {
+      max-height: 92dvh
+    }
+
+    #btn-info,
+    #btn-fullscreen,
+    #rotate-gate {
+      display: none
+    }
+
+    /* iPhone 輸入框字級小於 16px 會自動放大整頁 */
+    @media (pointer:coarse) {
+      .input-3d {
+        font-size: 16px !important
+      }
+    }
+
+    @media (orientation:portrait) and (max-width:600px) and (pointer:coarse) {
+      body.need-landscape #rotate-gate {
+        position: fixed;
+        inset: 0;
+        z-index: 200;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 14px;
+        padding: 24px;
+        text-align: center;
+        background: linear-gradient(180deg, #7CCBF4 0%, #DDF4FF 100%);
+        color: #133A63
+      }
+
+      #rotate-gate .rg-phone {
+        width: 62px;
+        height: 108px;
+        border: 6px solid #133A63;
+        border-radius: 16px;
+        background: #FFF3D6;
+        margin-bottom: 14px;
+        animation: rgTurn 2.4s ease-in-out infinite
+      }
+
+      #rotate-gate b {
+        font-size: 24px;
+        font-weight: 900
+      }
+
+      #rotate-gate p {
+        margin: 0;
+        font-size: 15px;
+        font-weight: 700;
+        line-height: 1.6
+      }
+
+      #rotate-gate .rg-skip {
+        border: 0;
+        background: none;
+        font: inherit;
+        font-size: 14px;
+        font-weight: 900;
+        color: #133A63;
+        text-decoration: underline;
+        padding: 12px
+      }
+    }
+
+    @keyframes rgTurn {
+
+      0%,
+      20% {
+        transform: rotate(0)
+      }
+
+      60%,
+      100% {
+        transform: rotate(-90deg)
+      }
+    }
+
+    @media (prefers-reduced-motion:reduce) {
+      #rotate-gate .rg-phone {
+        animation: none;
+        transform: rotate(-90deg)
+      }
+    }
+
+    @media (orientation:landscape) and (max-height:540px) and (min-width:480px) {
+      :root {
+        --sl: max(8px, env(safe-area-inset-left));
+        --sr: max(8px, env(safe-area-inset-right));
+        --sb: max(8px, env(safe-area-inset-bottom))
+      }
+
+      html,
+      body {
+        height: 100%;
+        overflow: hidden;
+        overscroll-behavior: none
+      }
+
+      /* ── 對局畫面 ── */
+      .app {
+        display: block;
+        position: fixed;
+        inset: 0;
+        height: auto;
+        min-height: 0;
+        padding: 0
+      }
+
+      .center-stage,
+      body.flow-mode .center-stage {
+        position: absolute;
+        inset: 0;
+        min-height: 0;
+        border-radius: 0;
+        box-shadow: none
+      }
+
+      .legend-bar,
+      .city-banner,
+      .brand {
+        display: none
+      }
+
+      .topbar {
+        position: absolute;
+        z-index: 20;
+        top: 6px;
+        left: var(--sl);
+        right: var(--sr);
+        height: 36px;
+        padding: 0;
+        background: none;
+        backdrop-filter: none;
+        box-shadow: none;
+        pointer-events: none
+      }
+
+      .top-pills {
+        width: 100%;
+        flex-wrap: nowrap;
+        gap: 5px
+      }
+
+      .top-pills>* {
+        flex: none;
+        pointer-events: auto
+      }
+
+      .top-pills .pill {
+        padding: 4px 9px;
+        font-size: 12px;
+        white-space: nowrap
+      }
+
+      .btn-auto-toggle {
+        margin-left: auto;
+        height: 36px;
+        max-width: 122px;
+        padding: 0 9px;
+        font-size: 12px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        display: block
+      }
+
+      .top-pills .icon-btn {
+        width: 36px;
+        height: 36px;
+        padding: 0;
+        font-size: 16px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center
+      }
+
+      .top-pills .icon-btn .ib-t {
+        display: none
+      }
+
+      .top-pills #btn-info {
+        display: inline-flex
+      }
+
+      body.can-fullscreen .top-pills #btn-fullscreen {
+        display: inline-flex
+      }
+
+      .stage-overlay-top {
+        top: 48px;
+        left: auto;
+        right: var(--sr)
+      }
+
+      .cam-btn {
+        min-height: 34px;
+        font-size: 12px
+      }
+
+      .left-panel {
+        position: absolute;
+        z-index: 15;
+        left: var(--sl);
+        top: 50px;
+        width: 142px;
+        padding: 0;
+        gap: 5px;
+        overflow: visible;
+        pointer-events: none
+      }
+
+      .left-panel .panel-title {
+        display: none
+      }
+
+      #player-list {
+        display: flex;
+        flex-direction: column;
+        gap: 5px
+      }
+
+      .p-card,
+      .p-card.active {
+        min-width: 0;
+        padding: 4px 6px 4px 10px;
+        border-radius: 12px;
+        transform: none
+      }
+
+      .p-card::before {
+        width: 5px
+      }
+
+      .p-card.active {
+        outline: 2.5px solid #FF986B
+      }
+
+      .p-card.active::after,
+      .p-card .p-tag,
+      .p-card .stat-box span {
+        display: none
+      }
+
+      .p-card .p-top {
+        gap: 6px;
+        margin-bottom: 2px
+      }
+
+      .p-card .p-top>div:last-child {
+        min-width: 0
+      }
+
+      .p-card .p-av {
+        width: 22px;
+        height: 22px;
+        font-size: 13px;
+        border-width: 1.5px;
+        box-shadow: 0 0 0 1.5px var(--pc)
+      }
+
+      .p-card .p-name {
+        font-size: 12.5px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis
+      }
+
+      .p-card .p-stats {
+        gap: 3px
+      }
+
+      .p-card .stat-box {
+        padding: 1px 0;
+        border-radius: 7px
+      }
+
+      .p-card .stat-box b {
+        font-size: 11px;
+        white-space: nowrap
+      }
+
+      /* 右側資訊改為抽屜，按 📋 開關 */
+      .right-panel {
+        display: none
+      }
+
+      body.info-open .right-panel {
+        display: flex;
+        flex-direction: column;
+        position: absolute;
+        z-index: 25;
+        top: 48px;
+        right: var(--sr);
+        bottom: calc(var(--sb) + 72px);
+        width: min(290px, 46vw);
+        max-height: none;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        gap: 8px;
+        padding: 8px;
+        border-radius: 18px;
+        background: rgba(255, 255, 255, .8);
+        backdrop-filter: blur(8px)
+      }
+
+      body.info-open .right-panel .side-card {
+        flex: none
+      }
+
+      .right-panel .log-list {
+        max-height: 150px;
+        overflow-y: auto
+      }
+
+      .bottombar {
+        position: absolute;
+        z-index: 18;
+        inset: auto var(--sr) var(--sb) calc(var(--sl) + 150px);
+        height: auto;
+        padding: 0;
+        gap: 10px;
+        align-items: flex-end;
+        justify-content: space-between;
+        background: none;
+        box-shadow: none;
+        pointer-events: none
+      }
+
+      .turn-info {
+        min-width: 0;
+        max-width: 420px;
+        gap: 8px;
+        padding: 5px 12px 5px 6px;
+        border-radius: 14px;
+        background: rgba(255, 255, 255, .92);
+        box-shadow: 0 4px 0 rgba(30, 37, 68, .12)
+      }
+
+      .dice-box {
+        width: 38px;
+        height: 38px;
+        border-radius: 11px;
+        font-size: 25px;
+        box-shadow: 0 3px 0 #BFCDEB
+      }
+
+      .turn-text {
+        min-width: 0
+      }
+
+      .turn-text b {
+        font-size: 13.5px
+      }
+
+      .turn-text #turn-sub {
+        font-size: 11.5px;
+        line-height: 1.35;
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 3;
+        overflow: hidden
+      }
+
+      .action-center {
+        flex: none;
+        flex-direction: column;
+        align-items: stretch;
+        gap: 9px;
+        pointer-events: auto
+      }
+
+      .action-center .btn-sub {
+        padding: 9px 12px;
+        font-size: 13px
+      }
+
+      .action-center .btn-sub:disabled {
+        display: none
+      }
+
+      .action-center .btn-roll {
+        min-width: 132px;
+        padding: 14px 14px;
+        font-size: 17px;
+        margin-bottom: 7px
+      }
+
+      .turn-banner {
+        padding: 8px 56px;
+        gap: 10px
+      }
+
+      .turn-banner span {
+        font-size: 30px
+      }
+
+      .turn-banner b {
+        font-size: 19px
+      }
+
+      .tile-tag {
+        font-size: 10px;
+        padding: 0 5px
+      }
+
+      /* ── 彈跳視窗：加寬、選項並排、按鈕固定在底部 ── */
+      .modal-mask {
+        padding: 6px max(10px, env(safe-area-inset-right)) 6px max(10px, env(safe-area-inset-left))
+      }
+
+      #modal .modal-card {
+        max-width: 700px !important;
+        max-height: calc(100dvh - 12px);
+        padding: 12px 16px;
+        border-radius: 20px;
+        overscroll-behavior: contain
+      }
+
+      #modal.nonblock {
+        padding-bottom: 60px
+      }
+
+      #modal.nonblock .modal-card {
+        max-width: 400px !important;
+        padding: 10px 14px
+      }
+
+      #modal h2 {
+        font-size: 18px
+      }
+
+      #modal h3 {
+        font-size: 16px;
+        margin-bottom: 4px
+      }
+
+      #modal .tag-pill {
+        margin-bottom: 4px
+      }
+
+      #modal .q-text {
+        font-size: 16px;
+        margin: 5px 0
+      }
+
+      #modal .timer-bar {
+        margin: 6px 0
+      }
+
+      #modal .event-box {
+        font-size: 14px;
+        line-height: 1.5;
+        padding: 8px 12px;
+        margin: 6px 0
+      }
+
+      #modal .opt-grid {
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
+        margin-top: 8px
+      }
+
+      #modal .opt-btn {
+        padding: 9px 12px;
+        min-height: 44px;
+        font-size: 14.5px
+      }
+
+      #modal .choice-list {
+        grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+        gap: 8px;
+        margin-top: 8px
+      }
+
+      #modal .choice-item {
+        padding: 9px 12px;
+        min-height: 44px
+      }
+
+      #modal .btn-row {
+        position: sticky;
+        bottom: -12px;
+        z-index: 3;
+        margin: 8px -16px -12px;
+        padding: 6px 16px 14px;
+        background: #fff
+      }
+
+      #modal .btn-row .btn-3d {
+        padding: 10px 14px;
+        font-size: 15px !important
+      }
+
+      #modal #q-explain,
+      #modal #duel-fb {
+        position: sticky;
+        bottom: -12px;
+        z-index: 2;
+        background: #fff
+      }
+
+      #modal .ev-stage {
+        height: 68px;
+        margin: 4px 0 6px
+      }
+
+      #modal .ev-hero-icon {
+        font-size: 36px
+      }
+
+      #modal .ev-char-react {
+        font-size: 28px
+      }
+
+      #modal .duel-board {
+        padding: 6px 12px;
+        margin-bottom: 6px
+      }
+
+      #modal .duel-fighter {
+        gap: 2px
+      }
+
+      #modal .duel-fighter .p-av {
+        width: 28px;
+        height: 28px;
+        font-size: 16px
+      }
+
+      #modal .duel-score {
+        font-size: 20px
+      }
+
+      /* ── 進場流程 ── */
+      .flow-steps {
+        top: 5px;
+        gap: 4px;
+        padding: 3px 6px;
+        max-width: calc(100vw - 20px);
+        overflow: hidden
+      }
+
+      .flow-steps .fs,
+      .flow-steps .flow-back {
+        padding: 5px 10px;
+        font-size: 12px
+      }
+
+      .flow-steps em {
+        display: none
+      }
+
+      #flow:has(.intro-hero) .flow-steps {
+        display: none
+      }
+
+      .intro-hero {
+        inset: 0;
+        transform: none;
+        width: auto;
+        padding: 8px max(20px, env(safe-area-inset-right)) 8px max(20px, env(safe-area-inset-left));
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(280px, 350px);
+        grid-template-rows: 1fr auto auto auto 1fr;
+        column-gap: 24px;
+        justify-items: center
+      }
+
+      .intro-hero>* {
+        grid-column: 1
+      }
+
+      .intro-hero .qg-logo {
+        grid-row: 2;
+        font-size: clamp(48px, 10vw, 84px)
+      }
+
+      .intro-hero .qg-sub {
+        grid-row: 3;
+        font-size: 15px;
+        padding: 6px 16px
+      }
+
+      .intro-hero .qg-tag {
+        grid-row: 4;
+        margin: 10px 0 0;
+        font-size: 14px
+      }
+
+      #intro-auth-box {
+        grid-column: 2;
+        grid-row: 1 / -1;
+        align-self: center;
+        width: 100%;
+        max-height: calc(100dvh - 16px);
+        overflow-y: auto;
+        border-radius: 22px
+      }
+
+      .auth-card {
+        width: 100%;
+        margin: 0;
+        padding: 10px 14px 14px;
+        box-shadow: none
+      }
+
+      .auth-card>div:has(>#btn-reset-backend) {
+        gap: 8px;
+        margin-bottom: 6px !important
+      }
+
+      .auth-card>div:has(>#btn-reset-backend) span {
+        min-width: 0;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis
+      }
+
+      #btn-reset-backend {
+        flex: none
+      }
+
+      .auth-tabs {
+        margin-bottom: 7px
+      }
+
+      .auth-field {
+        margin-bottom: 6px;
+        padding: 7px 12px
+      }
+
+      .auth-err {
+        margin: 0 0 4px
+      }
+
+      #intro-auth-box .intro-go {
+        padding: 10px 16px !important;
+        font-size: 17px !important
+      }
+
+      .char-stage {
+        inset: 44px 0 0;
+        overflow: hidden;
+        padding: 0 max(12px, env(safe-area-inset-right)) 10px max(12px, env(safe-area-inset-left)) !important
+      }
+
+      .char-hero {
+        flex-direction: row;
+        align-items: stretch;
+        flex: 1;
+        gap: 14px;
+        width: 100%
+      }
+
+      .stage-title,
+      .stage-mini-logo {
+        display: none
+      }
+
+      .char-left {
+        gap: 10px
+      }
+
+      .char-strip {
+        top: 0;
+        grid-template-columns: repeat(4, clamp(68px, 11vw, 92px));
+        gap: 8px;
+        padding: 6px
+      }
+
+      .char-card {
+        width: auto;
+        padding: 5px 4px;
+        gap: 3px;
+        border-radius: 14px
+      }
+
+      .char-card.sel {
+        transform: none
+      }
+
+      .char-card .cc-av {
+        width: clamp(38px, 11vh, 50px);
+        height: clamp(38px, 11vh, 50px);
+        font-size: 24px
+      }
+
+      .char-card .cc-n {
+        font-size: 11.5px;
+        white-space: nowrap
+      }
+
+      #btn-char-ok {
+        margin-top: 0 !important;
+        padding: 11px 18px;
+        font-size: 15px
+      }
+
+      .char-right {
+        width: auto;
+        max-width: none;
+        gap: 6px
+      }
+
+      .char-right .char-info {
+        padding: 7px 12px;
+        border-radius: 16px
+      }
+
+      .char-info-head b {
+        font-size: 16px
+      }
+
+      .char-right .char-info p {
+        margin: 2px 0;
+        font-size: 12.5px;
+        line-height: 1.4
+      }
+
+      .skill-row {
+        margin: 2px 0
+      }
+
+      .skill-pill {
+        padding: 5px 9px;
+        font-size: 12px
+      }
+
+      .char-right #char-3d-box {
+        height: auto;
+        min-height: 0;
+        border-radius: 20px;
+        overflow: hidden
+      }
+
+      .char-rot-arrows {
+        bottom: 0
+      }
+
+      /* 大廳：左地圖、右設定，開始鈕固定在右下 */
+      .lobby-wrap {
+        inset: 44px 0 0;
+        display: grid;
+        grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+        grid-template-rows: minmax(0, 1fr) auto;
+        gap: 8px 12px;
+        padding: 0 max(10px, env(safe-area-inset-right)) 14px max(10px, env(safe-area-inset-left));
+        overflow: hidden;
+        align-items: stretch
+      }
+
+      .lobby-card {
+        width: auto;
+        max-height: none;
+        min-height: 0;
+        padding: 9px 11px;
+        border-radius: 18px;
+        overscroll-behavior: contain
+      }
+
+      .lobby-left {
+        grid-row: 1 / -1;
+        display: flex;
+        gap: 10px;
+        align-items: center;
+        overflow: hidden
+      }
+
+      .lobby-left .lc-head,
+      .lobby-left .tw-map-tip {
+        display: none
+      }
+
+      .lobby-left .tw-map-box {
+        flex: none;
+        height: 100%;
+        padding: 4px
+      }
+
+      .lobby-left .tw-map-svg {
+        width: auto;
+        height: 100%;
+        max-width: 24vw
+      }
+
+      .lobby-left .event-box {
+        flex: 1;
+        min-width: 0;
+        max-height: 100%;
+        overflow-y: auto;
+        margin: 0 !important;
+        font-size: 12.5px !important
+      }
+
+      .lobby-right {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        align-content: start;
+        align-items: center;
+        gap: 6px
+      }
+
+      .lobby-right>* {
+        grid-column: 1 / -1;
+        margin-top: 0 !important;
+        margin-bottom: 0 !important
+      }
+
+      .lobby-right .lc-head {
+        flex-wrap: nowrap;
+        white-space: nowrap
+      }
+
+      .lobby-right>#inp-name {
+        grid-column: 2
+      }
+
+      .lobby-right>label:has(+ #inp-name),
+      .lobby-right>#btn-solo,
+      .lobby-right>#btn-create-room {
+        grid-column: auto
+      }
+
+      .lobby-right>#btn-solo,
+      .lobby-right>#btn-create-room {
+        align-self: stretch;
+        padding: 6px 8px;
+        line-height: 1.3
+      }
+
+      .lobby-card label {
+        margin: 6px 0 3px;
+        font-size: 12.5px
+      }
+
+      .me-chip {
+        padding: 5px 8px
+      }
+
+      .me-chip .cc-av {
+        width: 34px;
+        height: 34px;
+        font-size: 20px
+      }
+
+      .me-chip b {
+        font-size: 14px
+      }
+
+      .mode-btn {
+        min-height: 40px;
+        font-size: 13px
+      }
+
+      #btn-ready-toggle {
+        position: sticky;
+        bottom: 0;
+        z-index: 2
+      }
+
+      .lobby-go {
+        position: static;
+        grid-column: 2;
+        width: 100%;
+        min-width: 0;
+        padding: 11px 10px;
+        font-size: 16px
+      }
+
+      .coach-finger {
+        font-size: 32px
+      }
+    }
+
+    @media (orientation:landscape) and (max-height:540px) and (min-width:480px) and (max-width:780px) {
+
+      .top-pills .pill-city,
+      .top-pills .pill-weather,
+      .lobby-left .event-box {
+        display: none
+      }
+
+      .lobby-wrap {
+        grid-template-columns: auto minmax(0, 1fr)
+      }
+    }
+
+    /* 矮螢幕（瀏覽器網址列佔高時）再壓縮 */
+    @media (orientation:landscape) and (max-height:345px) and (min-width:480px) {
+      .p-card,
+      .p-card.active {
+        padding-top: 2px;
+        padding-bottom: 2px
+      }
+
+      .auth-card>div:has(>#btn-reset-backend),
+      .lobby-right>label:has(+ #btn-solo) {
+        display: none !important
+      }
+
+      .lobby-right>label:has(+ #inp-name),
+      .lobby-right>#inp-name {
+        order: 1
+      }
+
+      .lobby-right>label:has(+ .lobby-slots),
+      .lobby-right>.lobby-slots {
+        order: 2
+      }
+
+      .lobby-wrap {
+        padding-bottom: 11px
+      }
+
+      .lobby-go {
+        padding: 8px 10px
+      }
+    }
   </style>
 </head>
 
@@ -3336,10 +4275,12 @@
         <span class="pill pill-weather" id="top-weather" title="點擊可切換預覽不同天氣場景">☀️ 晴朗 24°C</span>
         <span class="pill pill-round" id="top-round">第 1 / 8 回合</span>
         <button class="btn-auto-toggle" id="btn-auto-mode" title="切換手動遊玩或電腦託管">🎮 手動遊玩中</button>
-        <button class="icon-btn" id="btn-preview" title="結算分數預覽">📊 結算預覽</button>
+        <button class="icon-btn" id="btn-preview" title="結算分數預覽">📊<span class="ib-t"> 結算預覽</span></button>
         <button class="icon-btn" id="btn-sound" title="切換音效">🔊</button>
-        <button class="icon-btn" id="btn-help" title="重看新手引導">❓ 引導</button>
-        <button class="icon-btn" id="btn-home" title="返回大廳選關">🏠 回大廳</button>
+        <button class="icon-btn" id="btn-help" title="重看新手引導">❓<span class="ib-t"> 引導</span></button>
+        <button class="icon-btn" id="btn-home" title="返回大廳選關">🏠<span class="ib-t"> 回大廳</span></button>
+        <button class="icon-btn" id="btn-fullscreen" title="全螢幕橫式" aria-label="全螢幕橫式">⛶</button>
+        <button class="icon-btn" id="btn-info" title="積分榜、道具與冒險動態" aria-label="積分榜、道具與冒險動態">📋</button>
       </div>
     </header>
 
@@ -3360,7 +4301,7 @@
       <div class="stage-overlay-top">
         <div class="city-banner">
           <b id="stage-city-title">🏙️ 臺北市｜現代都會</b>
-          <small id="stage-city-sub">左鍵拖曳旋轉微縮城市・滾輪縮放遠近</small>
+          <small id="stage-city-sub">拖曳旋轉微縮城市・滾輪或雙指縮放</small>
         </div>
         <div class="cam-tools">
           <button class="cam-btn" id="btn-cam-reset">🎥 重置視角</button>
@@ -3418,6 +4359,14 @@
   <!-- 彈跳視窗容器 -->
   <div id="flow" hidden></div>
   <div class="modal-mask" id="modal" hidden></div>
+  <!-- 手機直式時提示轉為橫式 -->
+  <div id="rotate-gate">
+    <div class="rg-phone"></div>
+    <b>請把手機轉成橫式</b>
+    <p>QuizGo 以橫式畫面遊玩。<br>畫面沒有跟著轉？請先關閉手機的「直向鎖定」。</p>
+    <button type="button" class="btn-3d btn-roll" id="btn-gate-fs" hidden>⛶ 全螢幕橫式遊玩</button>
+    <button type="button" class="rg-skip" id="btn-gate-skip">先用直式畫面</button>
+  </div>
 
   <script>
     const $ = s => document.querySelector(s);
@@ -4434,6 +5383,16 @@
   </svg>`;
       box.appendChild(rotHint);
       setPreviewCharacter(myChar);
+      if (window._charBoxObserver) window._charBoxObserver.disconnect();
+      if (window.ResizeObserver) {
+        window._charBoxObserver = new ResizeObserver(() => {
+          const bw = box.clientWidth, bh = box.clientHeight;
+          if (!bw || !bh) return;
+          charPreviewRenderer.setSize(bw, bh);
+          charPreviewCam.aspect = bw / bh; charPreviewCam.updateProjectionMatrix();
+        });
+        window._charBoxObserver.observe(box);
+      }
       let x0 = null;
       box.onpointerdown = e => { x0 = e.clientX; charDragging = true; box.setPointerCapture(e.pointerId); };
       box.onpointermove = e => { if (x0 !== null) { charPreviewRot += (e.clientX - x0) * 0.018; x0 = e.clientX; } };
@@ -4517,27 +5476,48 @@
       activeArrow = new THREE.Mesh(new THREE.ConeGeometry(0.2, 0.4, 4), new THREE.MeshStandardMaterial({ color: 0xFF986B, emissive: 0xFF7A3C, emissiveIntensity: 0.5 }));
       activeArrow.rotation.x = Math.PI; scene.add(activeArrow);
 
-      canvas.addEventListener('pointerdown', e => { isDragging = true; prevX = e.clientX; prevY = e.clientY; });
+      // 單指旋轉、雙指縮放
+      const touches = new Map();
+      let pinchDist = 0;
+      const touchGap = () => { const [a, b] = [...touches.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
+      canvas.addEventListener('pointerdown', e => {
+        touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (touches.size === 2) { isDragging = false; pinchDist = touchGap(); return; }
+        if (touches.size > 2) return;
+        isDragging = true; prevX = e.clientX; prevY = e.clientY;
+      });
       window.addEventListener('pointermove', e => {
+        if (touches.has(e.pointerId)) touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (touches.size === 2) {
+          const g = touchGap();
+          if (pinchDist > 0 && g > 0) { camDist = Math.max(12, Math.min(30, camDist * pinchDist / g)); updateCamera(); }
+          pinchDist = g;
+          return;
+        }
         if (!isDragging) return;
         camAngle -= (e.clientX - prevX) * 0.008;
         camPitch = Math.max(0.42, Math.min(1.22, camPitch + (e.clientY - prevY) * 0.006));
         prevX = e.clientX; prevY = e.clientY;
         updateCamera();
       });
-      window.addEventListener('pointerup', () => isDragging = false);
+      const endTouch = e => { touches.delete(e.pointerId); isDragging = false; pinchDist = 0; };
+      window.addEventListener('pointerup', endTouch);
+      window.addEventListener('pointercancel', endTouch);
       canvas.addEventListener('wheel', e => {
         e.preventDefault();
         camDist = Math.max(12, Math.min(30, camDist + e.deltaY * 0.01));
         updateCamera();
       }, { passive: false });
 
-      window.addEventListener('resize', () => {
+      const fitStage = () => {
         if (!wrap.clientWidth || !wrap.clientHeight) return;
         camera.aspect = wrap.clientWidth / wrap.clientHeight;
         camera.updateProjectionMatrix();
         renderer.setSize(wrap.clientWidth, wrap.clientHeight);
-      });
+      };
+      window.addEventListener('resize', fitStage);
+      // 手機轉向或網址列收合時，畫布跟著容器調整
+      if (window.ResizeObserver) new ResizeObserver(fitStage).observe(wrap);
 
       $('#btn-cam-reset').onclick = () => { camAngle = Math.PI / 4; camDist = 14.5; camPitch = 0.8; updateCamera(); };
 
@@ -6203,8 +7183,30 @@
     // 閒置時緩慢環繞島嶼（只在進場／大廳，且沒有鏡頭動畫、沒有拖曳時）
     flowTicks.push(dt => { if ((flowStage === 'intro' || flowStage === 'lobby') && !camBusy && !isDragging) { camAngle += dt * 0.035; updateCamera(); } });
 
+    /* ── 手機橫式：轉向提示、全螢幕、資訊抽屜 ── */
+    let landscapeSkipped = false;
+    function updateLandscapeGate() {
+      // 登入頁保留直式，方便打字；登入後才要求橫式
+      document.body.classList.toggle('need-landscape', !landscapeSkipped && flowStage !== 'intro');
+    }
+    const canFullscreen = !!(document.documentElement.requestFullscreen && matchMedia('(pointer:coarse)').matches);
+    async function toggleLandscapeFullscreen() {
+      if (document.fullscreenElement) { try { await document.exitFullscreen(); } catch (e) { } return; }
+      try { await document.documentElement.requestFullscreen(); } catch (e) { return; }
+      try { await screen.orientation.lock('landscape'); } catch (e) { /* 不支援鎖定方向時，由玩家自行轉動手機 */ }
+    }
+    document.body.classList.toggle('can-fullscreen', canFullscreen);
+    $('#btn-gate-fs').hidden = !canFullscreen;
+    $('#btn-gate-fs').onclick = toggleLandscapeFullscreen;
+    $('#btn-fullscreen').onclick = toggleLandscapeFullscreen;
+    $('#btn-gate-skip').onclick = () => { landscapeSkipped = true; updateLandscapeGate(); };
+    $('#btn-info').onclick = () => document.body.classList.toggle('info-open');
+    $('#three-canvas').addEventListener('pointerdown', () => document.body.classList.remove('info-open'));
+
     function setFlowMode(on) {
       document.body.classList.toggle('flow-mode', on);
+      document.body.classList.remove('info-open');
+      updateLandscapeGate();
       $('#flow').hidden = !on;
       const rs = () => window.dispatchEvent(new Event('resize'));
       requestAnimationFrame(rs); setTimeout(rs, 260);
@@ -6737,6 +7739,8 @@
 
     function openLobby() {
       const prev = flowStage;
+      const oldRight = document.querySelector('#flow .lobby-right');
+      const keepScroll = oldRight ? oldRight.scrollTop : 0;
       flowStage = 'lobby'; charPreviewActive = false; setFlowMode(true);
       const activeCityId = mpRoom ? mpRoom.selected_city : cityIdx;
       const city = CITIES[activeCityId] || CITIES[0], ch = CHARS[myChar], wInfo = WEATHER_INFO[weatherType] || WEATHER_INFO.sunny;
@@ -6868,6 +7872,7 @@
     <button class="btn-3d btn-roll lobby-go" id="btn-start" ${startDisabled ? 'disabled' : ''}>${startLabel}</button>
    </div>`;
 
+      if (keepScroll) document.querySelector('#flow .lobby-right').scrollTop = keepScroll;
       const saveName = () => { const i = $('#inp-name'); if (i && i.value.trim()) myName = i.value.trim(); };
       document.querySelectorAll('.tw-pin').forEach(p => p.onclick = async () => {
         saveName();
@@ -7388,7 +8393,7 @@
       try { localStorage.setItem(coachDoneKey(), '1'); } catch (e) { }
       coachSteps = [
         { sel: '#player-list .p-card', title: '玩家資訊卡', text: '這裡是你的初始 100 城市幣、知識分數與領地數量。', side: 'right' },
-        { sel: '#stage-wrap', title: '3D 臺灣城市棋盤', text: '拖曳可旋轉視角，踩到地標答題即可購地蓋房！', side: 'inside' },
+        { sel: '#stage-wrap', title: '3D 臺灣城市棋盤', text: '拖曳可旋轉視角、雙指可縮放，踩到地標答題即可購地蓋房！', side: 'inside' },
         { sel: '#btn-roll', title: '擲骰前進', text: '點擊這裡擲骰，出發探索城市吧！', side: 'top', finger: true }];
       coachIdx = 0; window._coachActive = true;
       let L = $('#coach'); if (!L) { L = document.createElement('div'); L.id = 'coach'; document.body.appendChild(L); }
